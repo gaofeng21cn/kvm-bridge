@@ -1,0 +1,39 @@
+name: Request KVM Bridge Package publication
+
+on:
+  workflow_dispatch:
+    inputs:
+      expected_package_version:
+        required: true
+        type: string
+      expected_owner_source_commit:
+        required: true
+        type: string
+      expected_framework_source_commit:
+        required: true
+        type: string
+      expected_catalog_source_commit:
+        required: true
+        type: string
+      expected_latest_stable_predecessor:
+        required: true
+        type: string
+      publication_request_id:
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  request-publication:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    env:
+      GH_TOKEN: ${{ secrets.OPL_PACKAGE_DISPATCH_TOKEN }}
+      PUBLICATION_INPUTS: ${{ toJSON(inputs) }}
+    steps:
+      - name: Dispatch the Framework-owned public publisher
+        run: |
+          jq '. + {package_id: "kvm-bridge"}' <<< "$PUBLICATION_INPUTS" |
+            gh workflow run publish-package.yml --repo gaofeng21cn/one-person-lab --ref main --json

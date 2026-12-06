@@ -1,0 +1,7 @@
+{
+  "reviewed_binary_paths": [
+    "assets/branding/kvm-bridge-logo.png",
+    "assets/branding/kvm-bridge-logo-dark.png",
+    "macos/Sources/KVMBridgeDesk/Resources/KVMBridgeLogo.png"
+  ]
+}

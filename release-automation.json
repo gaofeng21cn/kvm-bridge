@@ -1,0 +1,6 @@
+{
+  "strategy": "manual",
+  "verify": [
+    ["python3", "scripts/public_release_check.py"]
+  ]
+}

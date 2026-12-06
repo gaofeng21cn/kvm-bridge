@@ -1,0 +1,8 @@
+KVM Bridge
+Copyright 2026 One Person Lab Contributors
+
+Licensed under the Apache License, Version 2.0 (the "License").
+You may obtain a copy of the License in the LICENSE file at the root of this repository.
+
+Protocol interoperability notes:
+- kvmd API compatibility in `backends/glkvm.py` and `backends/pikvm.py` interoperates with open-source PiKVM / GLKVM HTTP & WSS endpoints without bundling GPL firmware sources.

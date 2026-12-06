@@ -1,0 +1,38 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>KVM Bridge · 实时预览与人工接管</title>
+  <link rel="stylesheet" href="/preview.css">
+  <script src="/preview.js" defer></script>
+</head>
+<body>
+  <header>
+    <div>
+      <span class="eyebrow">KVM BRIDGE / LIVE CONSOLE</span>
+      <h1>远程桌面实时预览与接管</h1>
+      <p id="device">正在连接本机控制服务…</p>
+    </div>
+    <div class="badge" id="status" role="status">连接中</div>
+  </header>
+  <main>
+    <section class="screen" aria-label="远程桌面画面">
+      <img id="screen" alt="远程桌面当前画面" hidden>
+      <div id="empty">等待连接远程设备或虚拟机</div>
+    </section>
+    <div class="meta">
+      <span id="policy">隐私策略加载中</span>
+      <span id="freshness" aria-live="off">尚未收到画面</span>
+    </div>
+    <section class="controls">
+      <button id="pause">暂停 Agent</button>
+      <button id="resume" disabled>允许 Agent 操作</button>
+      <button id="record">开启教学打点录制</button>
+      <button id="handoff" class="handoff">断开并交还人工</button>
+    </section>
+    <p id="message" role="status">暂停后仍可观看；开启教学打点录制时，人工点击会自动提取脱敏 OCR 锚点供上层智能体生成 Playbook。</p>
+    <p class="hint">所有预览画面仅经 127.0.0.1 内存流转，不落盘、不自动送入大模型上下文。</p>
+  </main>
+</body>
+</html>

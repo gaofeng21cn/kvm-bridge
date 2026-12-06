@@ -1,0 +1,98 @@
+{
+  "schema_version": "opl.package.v2",
+  "identity": {
+    "id": "kvm-bridge",
+    "version": "0.1.0",
+    "intent": "extension",
+    "name": {
+      "zh-CN": "KVM Bridge",
+      "en-US": "KVM Bridge"
+    },
+    "summary": {
+      "zh-CN": "通过通用 IP KVM 或虚拟桌面执行经授权的操作，支持人工接管与教学录制。",
+      "en-US": "Operate authorized IP KVM and virtual desktops with human takeover and teaching recording."
+    },
+    "description": {
+      "zh-CN": "通过通用 IP KVM 或虚拟桌面执行经授权的操作，支持人工接管与教学录制。",
+      "en-US": "Operate authorized IP KVM and virtual desktops with human takeover and teaching recording."
+    },
+    "publisher": "one-person-lab",
+    "license": "Apache-2.0",
+    "icon": "assets/branding/kvm-bridge-logo.png",
+    "repository": "https://github.com/gaofeng21cn/kvm-bridge.git"
+  },
+  "dependencies": {
+    "opl_base": "^2.0.0",
+    "runtimes": [
+      {
+        "name": "python",
+        "version": ">=3.11"
+      }
+    ]
+  },
+  "provides": {
+    "module_ids": [
+      "kvm-bridge.v1"
+    ],
+    "skills": [
+      {
+        "id": "kvm-control",
+        "path": "./skills/kvm-control",
+        "exposure": "opt_in"
+      }
+    ],
+    "mcp_servers": [
+      {
+        "id": "kvm-bridge",
+        "transport": "stdio",
+        "command": "uv",
+        "args": [
+          "run",
+          "--no-dev",
+          "--locked",
+          "./server.py"
+        ]
+      }
+    ],
+    "contribution_handler": {
+      "kind": "cli",
+      "argv": [
+        "python3",
+        "./app_contribution.py"
+      ],
+      "transport": "stdin_json_stdout_json"
+    }
+  },
+  "ui": {
+    "declarative": {
+      "views": [
+        {
+          "id": "kvm-bridge.status",
+          "view_type": "service_status",
+          "slot": "settings.section",
+          "settings_destination": "services",
+          "title": {
+            "zh-CN": "KVM Bridge 设备状态",
+            "en-US": "KVM Bridge device status"
+          },
+          "data_ref": "kvm-bridge.v1#status",
+          "empty_state": {
+            "zh-CN": "暂无可读取的设备状态",
+            "en-US": "No device status is available"
+          },
+          "sort_order": 900
+        }
+      ]
+    }
+  },
+  "distribution": {
+    "oci": "ghcr.io/gaofeng21cn/one-person-lab-packages/kvm-bridge",
+    "visibility": "public"
+  },
+  "host_hints": {
+    "codex": {
+      "sync_enabled": false,
+      "plugin_name": "kvm-bridge"
+    }
+  }
+}

@@ -1,0 +1,178 @@
+"""Comprehensive offline tests for Mock, PiKVM/JetKVM, VNC RFB, VisionPolicy, and KVMController."""
+
+from __future__ import annotations
+
+import asyncio
+import io
+from pathlib import Path
+import struct
+
+from PIL import Image
+import pytest
+
+from kvm_bridge.backends.pikvm import PiKVMBackend
+from kvm_bridge.backends.vnc_rfb import VNCRfbBackend
+from kvm_bridge.controller import KVMController
+from kvm_bridge.errors import KVMError, VisionPolicyError
+from kvm_bridge.profile import init_profile
+
+
+@pytest.mark.asyncio
+async def test_mock_backend_ocr_click_and_vision_policy(tmp_path: Path) -> None:
+    profile = init_profile(tmp_path / "device.json", backend="mock", vision_policy="ocr_only")
+    ctrl = KVMController(profile)
+    st = await ctrl.connect()
+    assert st["connected"] is True
+    assert st["backend"] == "mock"
+
+    # Default OCR-only observation succeeds with zero image bytes
+    meta, img = await ctrl.observe(ocr=True, include_image=False)
+    assert img is None
+    assert meta["image_bytes"] == 0
+    texts = {w["text"] for w in meta["ocr"]["words"]}
+    assert {"SYNTH-P01", "ENC-202601", "Results", "SaveDraft"} <= texts
+
+    # Outbound image bytes blocked under vision_policy="ocr_only"
+    with pytest.raises(VisionPolicyError):
+        await ctrl.observe(ocr=True, include_image=True)
+
+    # Deliberate local file shot still succeeds and returns 0 context bytes
+    shot_meta = await ctrl.shot(label="audit-evidence")
+    assert Path(shot_meta["shot_path"]).is_file()
+    assert shot_meta["image_bytes"] == 0
+
+    # Click "Results" by visible OCR anchor and verify tab switch
+    after_meta, _ = await ctrl.click_text("Results")
+    after_texts = {w["text"] for w in after_meta["ocr"]["words"]}
+    assert "WBC-11.2" in after_texts
+    assert "NextPage" in after_texts
+
+    # Type ASCII into mock desktop and verify state
+    typed_meta, _ = await ctrl.action(after_meta["frame_id"], "text", text="ProgressNote-OK")
+    assert any("ProgressNote-OK" in w["text"] for w in typed_meta["ocr"]["words"])
+
+    # Reject non-ASCII upfront without partial typing
+    with pytest.raises(KVMError):
+        await ctrl.action(typed_meta["frame_id"], "text", text="中文直打拒绝")
+
+    await ctrl.disconnect()
+
+
+@pytest.mark.asyncio
+async def test_cropped_region_only_vision_policy(tmp_path: Path) -> None:
+    profile = init_profile(tmp_path / "device.json", backend="mock", vision_policy="cropped_region_only")
+    ctrl = KVMController(profile)
+    await ctrl.connect()
+
+    # Full-screen image rejected
+    with pytest.raises(VisionPolicyError):
+        await ctrl.observe(region=None, include_image=True)
+
+    # Small bounded region (<35% area) allowed
+    meta, img = await ctrl.observe(region=[0, 0, 320, 200], ocr=True, include_image=True)
+    assert img is not None
+    assert meta["image_bytes"] > 0
+    await ctrl.disconnect()
+
+
+@pytest.mark.asyncio
+async def test_pikvm_jetkvm_backend_offline_contract() -> None:
+    buf = io.BytesIO()
+    Image.new("RGB", (800, 600), (40, 60, 90)).save(buf, format="JPEG")
+    jpeg_bytes = buf.getvalue()
+    calls: list[tuple[str, str]] = []
+
+    class FakeResp:
+        def __init__(self, status: int, body: bytes):
+            self.status = status
+            self._body = body
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *args):
+            return None
+
+        async def read(self) -> bytes:
+            return self._body
+
+    class FakeSession:
+        def __init__(self, headers=None):
+            self.headers = headers or {}
+
+        def request(self, method: str, url: str, **kwargs):
+            path = "/" + url.split("/", 3)[-1]
+            calls.append((method, path))
+            if path == "/api/info":
+                return FakeResp(200, b'{"ok": true, "result": {"hw": "jetkvm"}}')
+            if path == "/api/hid":
+                return FakeResp(200, b'{"ok": true, "result": {"online": true, "enabled": true, "connected": true, "busy": false}}')
+            if path == "/api/streamer/snapshot":
+                return FakeResp(200, jpeg_bytes)
+            return FakeResp(200, b'{"ok": true}')
+
+        async def close(self):
+            return None
+
+    backend = PiKVMBackend(
+        {"base_url": "https://jetkvm-demo.example", "device_name": "JetKVM-Lab"},
+        variant="jetkvm",
+        session_factory=FakeSession,
+    )
+    info = await backend.connect()
+    assert info["backend"] == "jetkvm"
+    frame = await backend.capture_frame()
+    assert frame["size"] == (800, 600)
+    await backend.send_mouse_move(100, 120, (800, 600))
+    await backend.send_mouse_button("left", True)
+    await backend.send_mouse_button("left", False)
+    await backend.send_text_ascii("hello")
+    assert await backend.disconnect() == []
+    assert ("POST", "/api/hid/print") in calls
+
+
+@pytest.mark.asyncio
+async def test_vnc_rfb_backend_handshake_capture_and_input() -> None:
+    reader = asyncio.StreamReader()
+    written = bytearray()
+
+    class FakeWriter:
+        def write(self, data: bytes) -> None:
+            written.extend(data)
+
+        async def drain(self) -> None:
+            return None
+
+        def is_closing(self) -> bool:
+            return False
+
+        def close(self) -> None:
+            return None
+
+        async def wait_closed(self) -> None:
+            return None
+
+    writer = FakeWriter()
+    # Feed RFB 3.8 server handshake: banner + 1 security type (None=1) + SecurityResult OK(0) + ServerInit 4x4 "VM"
+    reader.feed_data(b"RFB 003.008\n")
+    reader.feed_data(b"\x01\x01")
+    reader.feed_data(struct.pack("!I", 0))
+    pix_fmt = struct.pack("!BBBBHHHBBBxxx", 32, 24, 0, 1, 255, 255, 255, 16, 8, 0)
+    reader.feed_data(struct.pack("!HH", 4, 4) + pix_fmt + struct.pack("!I", 2) + b"VM")
+    # Feed one FramebufferUpdate with 1 Raw 4x4 rect
+    reader.feed_data(struct.pack("!BBH", 0, 0, 1) + struct.pack("!HHHHi", 0, 0, 4, 4, 0) + (b"\x20\x40\x80\x00" * 16))
+
+    async def fake_open(host: str, port: int):
+        return reader, writer
+
+    vnc = VNCRfbBackend({"host": "127.0.0.1", "port": 5901}, stream_opener=fake_open)
+    await vnc.connect()
+    assert vnc.is_connected()
+    snap = await vnc.capture_frame()
+    assert snap["size"] == (4, 4)
+    await vnc.send_mouse_move(2, 2, (4, 4))
+    await vnc.send_key("Enter", True)
+    await vnc.send_key("Enter", False)
+    assert await vnc.set_clipboard("clip-ok") is True
+    assert await vnc.disconnect() == []
+    assert written.startswith(b"RFB 003.008\n")

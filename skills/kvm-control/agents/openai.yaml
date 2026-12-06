@@ -1,0 +1,4 @@
+interface:
+  display_name: "KVM Bridge Control"
+  short_description: "OCR-first IP-KVM and VM desktop control with human takeover"
+  default_prompt: "Check KVM Bridge status and connect to the configured desktop safely."
