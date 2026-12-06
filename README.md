@@ -10,64 +10,88 @@
 
 <h1 align="center">KVM Bridge</h1>
 
-<p align="center"><strong>面向 AI Agent 与人类操作员的跨品牌 IP-KVM 及虚拟机通用共驾基座。</strong></p>
+<p align="center"><strong>连接 AI Agent、人类操作员、跨品牌物理 IP-KVM 与虚拟机的通用共驾基座。</strong></p>
 
-KVM Bridge 为物理隔离主机、工业/科研内网终端与虚拟机提供**零目标机侵入、低上下文开销、人类随时毫秒级接管**的统一控制桥。一套共享回环网关与 MCP 工具同时兼容 **GLKVM（GL-RM10 / Comet）、PiKVM（v3/v4）、JetKVM、NanoKVM、TinyPilot、标准 VNC/RFB 虚拟机** 以及零硬件开箱体验的 **Mock 合成桌面**。
+KVM Bridge 通过屏幕和键鼠操作获准的目标主机，目标机无需安装软件。它可独立用于跨网段隔离主机运维、BIOS 与系统安装、虚拟机自动化，也可为受控内网中的行业智能体提供远程操作底座。 [Med Auto Practice](https://github.com/gaofeng21cn/med-autopractice)
 
-## 核心特性
+## 工作方式
 
-- **多硬件与虚拟机插件底座**：统一 `KVMBackend` 契约，不绑定单一厂商硬件；没有物理 KVM 盒子也能直接用 `mock` 或 `vnc` 跑通完整链路。
-- **OCR 优先、极省上下文成本**：观察（`kvm_observe`）、定位（`kvm_locate`）、等待（`kvm_wait`）与输入动作默认仅返回本地 OCR 文字及坐标框，图片字节不塞入对话上下文。
-- **动作前重拍防变与单写入者租约**：每次点击/按键前自动重拍并比对 `guard_region`（像素变化超过 0.5% 立即拒发输入）；Agent 持有 60 秒自动续期独占租约，杜绝多任务并发乱点。
-- **出站视觉隐私硬护栏（`vision_policy`）**：默认 `ocr_only` 模式物理阻断原始截图流向云端模型，需要留痕时通过 `kvm_shot` 存入本机 `0600` 私有文件并返回摘要。
-- **原生控制台与人工教学打点（Teaching Tap）**：浏览器预览页与原生 macOS 应用 `KVM Bridge.app` 共享同一连接，支持一键暂停 Agent、人工键鼠接管，以及开启**教学打点录制**自动导出脱敏 OCR 锚点事件流（供 [Med Auto Practice](https://github.com/gaofeng21cn/med-autopractice) 等上层智能体零手写生成声明式 Playbook）。
+后端驱动把画面和键鼠接到本机共享网关，AI Agent 走 MCP，人类操作员走本地控制台。
+
+- **统一驱动。** GLKVM、PiKVM、JetKVM、NanoKVM、TinyPilot、VNC 和 Mock 通过同一接口提供画面与键鼠操作。
+- **本机网关。** 网关仅监听 `127.0.0.1`，用可续期的 60 秒单写入者租约协调 Agent 输入。每次输入绑定新鲜帧，并在动作前重拍比对 `guard_region`（未指定时用观察区域），画面变化超出阈值就拒绝输入。默认 `ocr_only` 只返回本地 OCR 文字和坐标，原始图像不进入模型上下文。
+- **人机协同。** 浏览器预览页和原生 macOS `KVM Bridge.app` 共享同一连接，操作员可随时暂停 Agent 或接管键鼠。教学打点可导出经脱敏处理的 OCR 锚点与动作流，输入文字只记录为参数占位。
 
 ## 30 秒无硬件快速体验
 
-无需连接任何真实硬件，使用内置 `mock` 合成桌面即可体验完整服务、预览与 MCP 调用：
+准备 Git 和 `uv` 后，用内置 `mock` 合成桌面生成设备档案，并检查启动条件。已有档案时，`init` 会保留原档案。继续体验前，请确认 `doctor` 输出的后端为 `mock`。
 
 ```bash
+git clone https://github.com/gaofeng21cn/kvm-bridge.git
+cd kvm-bridge
 uv sync
 uv run kvm-bridge init --backend mock
 uv run kvm-bridge doctor
-uv run pytest -q
 ```
 
-安装到本机运行环境并挂载 MCP 服务：
+按下节添加 MCP 服务后，调用 `kvm_connect`，打开返回的本地预览链接。试试在预览页暂停 Agent、手动点选页面，再用 `kvm_observe` 读取画面文字。
+
+## 安装与 MCP 接入
+
+**OPL 软件中心。** 如果当前软件源已提供 **KVM Bridge**，可搜索并安装，然后在新对话中使用其 MCP 工具。
+
+**标准 MCP 客户端。** 把下面的配置合并到 Claude Desktop、Gemini CLI 或 Cursor 的 `mcpServers` 配置中。将两个占位路径替换为 `uv` 可执行文件和源码目录的绝对路径，保存后重新加载 MCP。
+
+```json
+{
+  "mcpServers": {
+    "kvm-bridge": {
+      "command": "/path/to/uv",
+      "args": ["run", "--directory", "/path/to/kvm-bridge", "python", "server.py"]
+    }
+  }
+}
+```
+
+Codex 用户可用同一条 stdio 启动命令注册服务。请替换源码目录占位路径。
 
 ```bash
-python3 install.py --init-mock
+codex mcp add kvm-bridge -- uv run --directory /path/to/kvm-bridge python server.py
 ```
+
+客户端和 CLI 如使用不同的配置环境，可在 MCP 服务的环境变量里设置 `KVM_BRIDGE_PROFILE`，指向 `doctor` 给出的档案绝对路径。
 
 ## 支持的后端配置
 
-设备档案默认存放在仓库外的 `~/.config/kvm-bridge/device.json`（权限 `0600`，绝不写入明文密码）：
+设备档案保存在 Git 之外，默认位于 `~/.config/kvm-bridge/device.json`，使用 `0600` 文件权限。凭据通过环境变量或私有会话引用。命令中的 `example.test` 是占位域名，实际接入时应填入获准的目标地址。 [后端与档案配置](skills/kvm-control/references/backends-and-setup.md)
 
-| 后端标识 | 适用硬件 / 虚拟化平台 | 初始化命令示例 |
+| 后端 | 接入方式 | 初始化命令 |
 | --- | --- | --- |
-| `mock` | 内置合成交互工作站（零硬件体验与 CI） | `kvm-bridge init --backend mock` |
-| `glkvm` | GL.iNet GL-RM10 / Comet（证书指纹直连或云端会话） | `kvm-bridge init --backend glkvm --host kvm-example.local` |
-| `pikvm` | PiKVM v3 / v4（`kvmd` HTTPS 接口） | `kvm-bridge init --backend pikvm --host https://pikvm-example.local` |
-| `jetkvm` / `nanokvm` / `tinypilot` | 兼容 `kvmd` 接口的便携 IP-KVM | `kvm-bridge init --backend jetkvm --host https://jetkvm-example.local` |
-| `vnc` | QEMU / Proxmox / VMware / Linux VNC（RFB 3.8） | `kvm-bridge init --backend vnc --host 127.0.0.1 --port 5900` |
+| `mock` | 内置合成桌面 | `uv run kvm-bridge init --backend mock` |
+| `glkvm` | GLKVM · 证书指纹校验的直连或已授权的云会话 | `uv run kvm-bridge init --backend glkvm --host kvm.example.test` |
+| `pikvm` | PiKVM · `kvmd` HTTPS 接口 | `uv run kvm-bridge init --backend pikvm --host https://kvm.example.test` |
+| `jetkvm` | JetKVM · `kvmd` HTTPS 接口 | `uv run kvm-bridge init --backend jetkvm --host https://kvm.example.test` |
+| `nanokvm` | NanoKVM · `kvmd` HTTPS 接口 | `uv run kvm-bridge init --backend nanokvm --host https://kvm.example.test` |
+| `tinypilot` | TinyPilot · `kvmd` HTTPS 接口 | `uv run kvm-bridge init --backend tinypilot --host https://kvm.example.test` |
+| `vnc` | 虚拟机或其他标准 VNC/RFB 服务 | `uv run kvm-bridge init --backend vnc --host 127.0.0.1 --port 5900` |
 
 ## MCP 工具一览
 
-| 工具名 | 职责说明 |
+| 工具 | 职责 |
 | --- | --- |
-| `kvm_status` | 只读查询连接、设备类型、控制权归属、租约状态与录制计数（不自动连接） |
-| `kvm_connect` / `kvm_disconnect` | 获取租约连接目标设备，或释放所有按键与控制锁交还人工 |
-| `kvm_preview` | 获取仅监听 `127.0.0.1` 的实时预览与人工暂停/教学录制页面链接 |
-| `kvm_observe` / `kvm_locate` | 获取新鲜 `frame_id` 与本地 OCR 文字包围盒，定位可见标签中心坐标 |
-| `kvm_click_text` / `kvm_click` | 按唯一可见文字锚点或原始像素执行受 `guard_region` 保护的点击 |
-| `kvm_type_text` / `kvm_keys` | 发送经校验的 ASCII 文本或组合快捷键（自动校验 Caps Lock 并保证异常释放） |
-| `kvm_scroll` / `kvm_drag` / `kvm_wait` | 滚轮、有界拖拽与本地条件轮询等待（文字出现 / 画面变化 / 画面稳定） |
-| `kvm_shot` | 将单张证据画面保存为本机 `0600` 私有文件并返回路径与 SHA-256 摘要 |
-| `kvm_recorder_events` | 读取人工在预览台开启“教学打点录制”后生成的脱敏 OCR 锚点步骤流 |
+| `kvm_status` | 查询连接、后端、控制权、租约和录制状态，无需先连接设备。 |
+| `kvm_connect` / `kvm_disconnect` | 取得 Agent 租约并连接目标，或断开连接、释放按键和租约。 |
+| `kvm_preview` | 取回仅在本机访问的预览链接，用于观察、接管和教学打点。 |
+| `kvm_observe` / `kvm_locate` | 获取当前帧 ID 和 OCR 文字框，按可见标签定位候选坐标。 |
+| `kvm_click_text` / `kvm_click` | 按唯一文字锚点或原始帧的像素坐标点击，动作前核验画面。 |
+| `kvm_type_text` / `kvm_keys` | 输入经校验的 ASCII 文本或组合键，异常时释放按键。 |
+| `kvm_scroll` / `kvm_drag` / `kvm_wait` | 执行滚动与有界拖拽，或在本地等待文字出现、区域变化或画面稳定。 |
+| `kvm_shot` | 将单张截图保存为本机 `0600` 私有文件，返回路径、SHA-256 摘要和可选 OCR。 |
+| `kvm_recorder_events` | 读取教学打点生成的 OCR 锚点、区域提示和动作。 |
 
-## 原生 macOS 控制台（`KVM Bridge.app`）
+## 构建原生 macOS 控制台（`KVM Bridge.app`）
 
-仓库 `macos/` 提供原生 SwiftUI + AppKit 桌面控制台，默认通用构建不硬编码任何本机用户路径：
+在 macOS 上使用 Swift 工具链测试并构建 SwiftUI 与 AppKit 控制台。构建产物位于 `dist/KVM Bridge.app`。
 
 ```bash
 swift test --package-path macos
@@ -76,6 +100,6 @@ swift test --package-path macos
 
 ## 安全与开源许可
 
-设备配置、会话令牌、证书指纹与截图证据严格保存在仓库外受控目录。提交前请运行 `python3 scripts/public_release_check.py --clean-caches`。本项目采用 [Apache-2.0 许可证](LICENSE) 开源。
+只连接获准操作的设备。设备配置、会话令牌、证书指纹和截图证据保存在仓库外的私有目录。教学事件用于本地回放或适配，分享前应检查 OCR 锚点中的敏感内容。 [安全政策](SECURITY.md)
 
-[Architecture](docs/architecture.md)
+提交前运行 `python3 scripts/public_release_check.py --clean-caches`。本项目按 Apache-2.0 开源。 [许可证](LICENSE) · [架构](docs/architecture.md)
