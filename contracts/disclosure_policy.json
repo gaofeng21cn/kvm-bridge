@@ -1,9 +1,13 @@
 {
   "reviewed_binary_paths": [
-    "assets/branding/kvm-bridge-logo.png",
     "assets/branding/kvm-bridge-logo-dark.png",
-    "macos/Sources/KVMBridgeDesk/Resources/KVMBridgeLogo.png",
+    "assets/branding/kvm-bridge-logo-dark.webp",
+    "assets/branding/kvm-bridge-logo.png",
+    "assets/branding/kvm-bridge-logo.webp",
+    "assets/branding/kvm-bridge-overview-dark.png",
+    "assets/branding/kvm-bridge-overview-dark.webp",
     "assets/branding/kvm-bridge-overview.png",
-    "assets/branding/kvm-bridge-overview-dark.png"
+    "assets/branding/kvm-bridge-overview.webp",
+    "macos/Sources/KVMBridgeDesk/Resources/KVMBridgeLogo.png"
   ]
 }

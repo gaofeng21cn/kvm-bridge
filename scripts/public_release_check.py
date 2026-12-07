@@ -65,7 +65,7 @@ def _check_file(path: str, data: bytes, reviewed_images: set[str]) -> list[str]:
         return [f"{path}: private file path"]
     if path.endswith(_FORBIDDEN_SUFFIXES) or any(p in _FORBIDDEN_DIRS for p in Path(path).parts):
         return [f"{path}: cache or install byproduct tracked in Git"]
-    if path in reviewed_images and data.startswith(b"\x89PNG\r\n\x1a\n"):
+    if path in reviewed_images and (data.startswith(b"\x89PNG\r\n\x1a\n") or (data.startswith(b"RIFF") and data[8:12] == b"WEBP")):
         return []
     try:
         source = data.decode("utf-8")

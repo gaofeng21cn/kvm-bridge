@@ -1,8 +1,8 @@
 <p align="center">
   <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="assets/branding/kvm-bridge-logo-dark.png" />
-    <source media="(prefers-color-scheme: light)" srcset="assets/branding/kvm-bridge-logo.png" />
-    <img src="assets/branding/kvm-bridge-logo.png" alt="KVM Bridge Logo" width="128" />
+    <source media="(prefers-color-scheme: dark)" srcset="assets/branding/kvm-bridge-logo-dark.webp" />
+    <source media="(prefers-color-scheme: light)" srcset="assets/branding/kvm-bridge-logo.webp" />
+    <img src="assets/branding/kvm-bridge-logo.webp" alt="KVM Bridge Logo" width="128" decoding="async" />
   </picture>
 </p>
 
@@ -16,9 +16,9 @@ KVM Bridge gives you screen, keyboard, and mouse control over authorized hosts w
 
 <p align="center">
   <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="assets/branding/kvm-bridge-overview-dark.png" />
-    <source media="(prefers-color-scheme: light)" srcset="assets/branding/kvm-bridge-overview.png" />
-    <img src="assets/branding/kvm-bridge-overview.png" alt="KVM Bridge co-piloting architecture overview" width="100%" />
+    <source media="(prefers-color-scheme: dark)" srcset="assets/branding/kvm-bridge-overview-dark.webp" />
+    <source media="(prefers-color-scheme: light)" srcset="assets/branding/kvm-bridge-overview.webp" />
+    <img src="assets/branding/kvm-bridge-overview.webp" alt="KVM Bridge co-piloting architecture overview" width="100%" decoding="async" loading="lazy" />
   </picture>
 </p>
 

@@ -1,8 +1,8 @@
 <p align="center">
   <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="assets/branding/kvm-bridge-logo-dark.png" />
-    <source media="(prefers-color-scheme: light)" srcset="assets/branding/kvm-bridge-logo.png" />
-    <img src="assets/branding/kvm-bridge-logo.png" alt="KVM Bridge Logo" width="128" />
+    <source media="(prefers-color-scheme: dark)" srcset="assets/branding/kvm-bridge-logo-dark.webp" />
+    <source media="(prefers-color-scheme: light)" srcset="assets/branding/kvm-bridge-logo.webp" />
+    <img src="assets/branding/kvm-bridge-logo.webp" alt="KVM Bridge Logo" width="128" decoding="async" />
   </picture>
 </p>
 
@@ -16,9 +16,9 @@ KVM Bridge 通过屏幕和键鼠操作获准的目标主机，目标机无需安
 
 <p align="center">
   <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="assets/branding/kvm-bridge-overview-dark.png" />
-    <source media="(prefers-color-scheme: light)" srcset="assets/branding/kvm-bridge-overview.png" />
-    <img src="assets/branding/kvm-bridge-overview.png" alt="KVM Bridge 人机共驾架构总览" width="100%" />
+    <source media="(prefers-color-scheme: dark)" srcset="assets/branding/kvm-bridge-overview-dark.webp" />
+    <source media="(prefers-color-scheme: light)" srcset="assets/branding/kvm-bridge-overview.webp" />
+    <img src="assets/branding/kvm-bridge-overview.webp" alt="KVM Bridge 人机共驾架构总览" width="100%" decoding="async" loading="lazy" />
   </picture>
 </p>
 
