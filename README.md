@@ -14,6 +14,14 @@
 
 KVM Bridge 通过屏幕和键鼠操作获准的目标主机，目标机无需安装软件。它可独立用于跨网段隔离主机运维、BIOS 与系统安装、虚拟机自动化，也可为受控内网中的行业智能体提供远程操作底座。 [Med Auto Practice](https://github.com/gaofeng21cn/med-autopractice)
 
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="assets/branding/kvm-bridge-overview-dark.png" />
+    <source media="(prefers-color-scheme: light)" srcset="assets/branding/kvm-bridge-overview.png" />
+    <img src="assets/branding/kvm-bridge-overview.png" alt="KVM Bridge 人机共驾架构总览" width="100%" />
+  </picture>
+</p>
+
 ## 工作方式
 
 后端驱动把画面和键鼠接到本机共享网关，AI Agent 走 MCP，人类操作员走本地控制台。

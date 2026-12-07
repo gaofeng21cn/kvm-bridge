@@ -14,6 +14,14 @@
 
 KVM Bridge gives you screen, keyboard, and mouse control over authorized hosts with no software installed on the target. Use it on its own for maintaining isolated hosts across network segments, working in BIOS or installing an operating system, and automating VMs. It also provides remote control for domain-specific agents in controlled networks. [Med Auto Practice](https://github.com/gaofeng21cn/med-autopractice)
 
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="assets/branding/kvm-bridge-overview-dark.png" />
+    <source media="(prefers-color-scheme: light)" srcset="assets/branding/kvm-bridge-overview.png" />
+    <img src="assets/branding/kvm-bridge-overview.png" alt="KVM Bridge co-piloting architecture overview" width="100%" />
+  </picture>
+</p>
+
 ## How it works
 
 Backend drivers bring screen and input into a shared local gateway. AI agents use MCP, and human operators use a local console.
