@@ -2,7 +2,7 @@
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="assets/branding/kvm-bridge-logo-dark.webp" />
     <source media="(prefers-color-scheme: light)" srcset="assets/branding/kvm-bridge-logo.webp" />
-    <img src="assets/branding/kvm-bridge-logo.webp" alt="KVM Bridge Logo" width="128" decoding="async" />
+    <img src="assets/branding/kvm-bridge-logo.webp" alt="KVM Bridge Logo" width="132" decoding="async" />
   </picture>
 </p>
 
