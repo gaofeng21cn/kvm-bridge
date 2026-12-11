@@ -180,6 +180,11 @@ class Gateway(PreviewServer):
             return {"released": True}
         if method in {"connect", "action", "click_text"}:
             self._renew_agent(owner)
+        if method in {"observe", "wait", "locate", "shot"}:
+            self.client._require_agent()
+            active = self._active_agent()
+            if active is not None and active != owner:
+                raise KVMError("Another Agent task owns KVM input.")
         if method == "disconnect" and self._active_agent() not in (None, owner):
             raise KVMError("Another Agent task owns KVM input.")
         if method == "disconnect" and self.client.local_status()["control_mode"] == "manual":

@@ -176,3 +176,43 @@ async def test_vnc_rfb_backend_handshake_capture_and_input() -> None:
     assert await vnc.set_clipboard("clip-ok") is True
     assert await vnc.disconnect() == []
     assert written.startswith(b"RFB 003.008\n")
+
+
+@pytest.mark.asyncio
+async def test_human_control_epoch_fencing_and_immediate_wait_preemption(tmp_path: Path) -> None:
+    import time
+
+    profile = init_profile(tmp_path / "device.json", backend="mock", vision_policy="ocr_only")
+    ctrl = KVMController(profile)
+    await ctrl.connect()
+
+    started = time.monotonic()
+    wait_task = asyncio.create_task(ctrl.wait(region=[0, 0, 200, 100], condition="changed", timeout=15, interval=5))
+    await asyncio.sleep(0.05)
+    manual_res = await ctrl.human_control("manual")
+    wait_meta, _ = await wait_task
+    elapsed = time.monotonic() - started
+    assert elapsed < 0.5
+    assert wait_meta["wait"]["status"] == "control_changed"
+    assert manual_res["control_mode"] == "manual"
+
+    preview = await ctrl.preview_frame()
+    assert preview["size"] == (1280, 720)
+    with pytest.raises(KVMError):
+        await ctrl.observe()
+    with pytest.raises(KVMError):
+        await ctrl.locate("Results")
+    with pytest.raises(KVMError):
+        await ctrl.shot(label="blocked")
+
+    async with ctrl.mutex:
+        resume_task = asyncio.create_task(ctrl.human_control("resume"))
+        await asyncio.sleep(0.02)
+        pause_task = asyncio.create_task(ctrl.human_control("pause"))
+        await asyncio.sleep(0.02)
+    await asyncio.gather(resume_task, pause_task)
+    assert ctrl.local_status()["control_mode"] == "paused"
+
+    await ctrl.human_control("resume")
+    assert ctrl.local_status()["control_mode"] == "agent"
+    await ctrl.disconnect()

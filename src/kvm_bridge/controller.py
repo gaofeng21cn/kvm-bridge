@@ -79,6 +79,7 @@ class KVMController:
         self.control_path = self.profile.with_suffix(".control.json")
         self.control_mode = "agent"
         self.agent_epoch = 0
+        self._control_wake = asyncio.Event()
         if self.control_path.exists():
             self.control_mode = json.loads(self.control_path.read_text(encoding="utf-8"))["mode"]
             if self.control_mode not in ("agent", "paused", "handoff", "manual"):
@@ -91,19 +92,35 @@ class KVMController:
         if self.control_mode == "manual":
             self._set_control_mode("paused")
 
+    def _notify_control_change(self) -> None:
+        old_event = self._control_wake
+        self._control_wake = asyncio.Event()
+        old_event.set()
+
     def _set_control_mode(self, mode: str) -> None:
+        if mode not in ("agent", "paused", "handoff", "manual"):
+            raise KVMError("Invalid local control mode.")
         self.control_path.parent.mkdir(parents=True, exist_ok=True)
-        temporary = self.control_path.with_suffix(".tmp")
+        temporary = self.control_path.with_suffix(f".{uuid.uuid4().hex[:8]}.tmp")
         temporary.write_text(json.dumps({"mode": mode}) + "\n", encoding="utf-8")
         if os.name != "nt":
             temporary.chmod(0o600)
         temporary.replace(self.control_path)
         self.control_mode = mode
+        self._notify_control_change()
+
+    def _sync_control_mode(self) -> str:
+        if self.control_path.exists():
+            disk_mode = json.loads(self.control_path.read_text(encoding="utf-8"))["mode"]
+            if disk_mode not in ("agent", "paused", "handoff", "manual"):
+                raise KVMError("Invalid local control mode.")
+            if disk_mode != self.control_mode:
+                self.control_mode = disk_mode
+                self._notify_control_change()
+        return self.control_mode
 
     def _require_agent(self) -> None:
-        if self.control_path.exists():
-            self.control_mode = json.loads(self.control_path.read_text(encoding="utf-8"))["mode"]
-        if self.control_mode != "agent":
+        if self._sync_control_mode() != "agent":
             raise KVMError("Human paused or took over control. Resume only from the local preview or console.")
 
     def local_status(self) -> dict[str, Any]:
@@ -152,19 +169,27 @@ class KVMController:
         if command not in ("pause", "resume", "handoff", "manual"):
             raise KVMError("Unknown human control command.")
         self.agent_epoch += 1
+        my_epoch = self.agent_epoch
         if command == "resume":
             async with self.mutex:
+                if self.agent_epoch != my_epoch:
+                    return self.local_status()
                 await self._release_inputs()
+                if self.agent_epoch != my_epoch:
+                    return self.local_status()
                 self.manual_owner = None
                 self._set_control_mode("agent")
                 self.frame = None
                 return self.local_status()
-        self._set_control_mode(
-            "handoff" if command == "handoff" else "manual" if command == "manual" else "paused"
-        )
+        target_mode = "handoff" if command == "handoff" else "manual" if command == "manual" else "paused"
+        self._set_control_mode(target_mode)
         async with self.mutex:
             self.frame = None
             await self._release_inputs()
+            if self.agent_epoch != my_epoch:
+                return self.local_status()
+            if self.control_mode != target_mode:
+                self._set_control_mode(target_mode)
             self.manual_owner = None
             if command == "manual":
                 self.manual_owner = uuid.uuid4().hex
@@ -177,14 +202,19 @@ class KVMController:
             return self.local_status()
 
     async def connect(self) -> dict[str, Any]:
+        self._require_agent()
         async with self.mutex:
             self._require_agent()
             return await self._connect()
 
     async def human_connect(self) -> dict[str, Any]:
+        self.agent_epoch += 1
+        my_epoch = self.agent_epoch
         self._set_control_mode("paused")
         async with self.mutex:
             await self._release_inputs()
+            if self.agent_epoch == my_epoch and self.control_mode != "paused":
+                self._set_control_mode("paused")
             self.manual_owner = None
             self.frame = None
             return await self._connect()
@@ -297,8 +327,10 @@ class KVMController:
         ocr: bool = True,
         include_image: bool = False,
     ) -> tuple[dict[str, Any], bytes | None]:
+        self._require_agent()
         result_options("image" if include_image and not ocr else "both" if include_image else "ocr", max_width)
         async with self.mutex:
+            self._require_agent()
             frame = await self._capture()
             return await self._render_frame(frame, region, max_width, ocr, include_image)
 
@@ -310,8 +342,10 @@ class KVMController:
         label: str | None = None,
     ) -> dict[str, Any]:
         """Save one deliberate picture to local 0600 file; bytes never enter LLM context."""
+        self._require_agent()
         result_options("image", max_width)
         async with self.mutex:
+            self._require_agent()
             frame = await self._capture()
             meta, data = await self._render_frame(
                 frame, region, max_width, ocr, True, bypass_vision_policy=True
@@ -341,12 +375,14 @@ class KVMController:
         max_width: int = 1920,
         min_confidence: float = 80,
     ) -> dict[str, Any]:
+        self._require_agent()
         if not isinstance(text, str) or not text.strip() or len(text) > 120:
             raise KVMError("Locate text needs 1..120 nonblank characters.")
         if type(min_confidence) not in (int, float) or not 0 <= min_confidence <= 100:
             raise KVMError("min_confidence must be 0..100.")
         result_options("ocr", max_width)
         async with self.mutex:
+            self._require_agent()
             frame = await self._capture()
             meta, _ = await self._render_frame(frame, region, max_width, True, False)
             matches = []
@@ -427,10 +463,12 @@ class KVMController:
             raise KVMError("text is only used with condition=text.")
         if region is None:
             raise KVMError("Select an explicit wait region; avoid clocks and unrelated animation.")
+        self._require_agent()
         async with self.mutex:
+            self._require_agent()
             started = time.monotonic()
             baseline = self.frame
-            original_mode = self.local_status()["control_mode"]
+            my_epoch = self.agent_epoch
             latest = None
             polls = 0
             status = "timeout"
@@ -441,12 +479,16 @@ class KVMController:
             try:
                 async with asyncio.timeout(timeout):
                     while True:
-                        if self.local_status()["control_mode"] != original_mode:
+                        if self._sync_control_mode() != "agent" or self.agent_epoch != my_epoch:
                             status = "control_changed"
                             break
+                        wake_event = self._control_wake
                         latest = await self._capture(publish=False)
                         last_ocr = None
                         polls += 1
+                        if self._sync_control_mode() != "agent" or self.agent_epoch != my_epoch:
+                            status = "control_changed"
+                            break
                         if baseline is None:
                             baseline = latest
                         if latest["size"] != baseline["size"]:
@@ -471,13 +513,18 @@ class KVMController:
                         if matched:
                             status = "matched"
                             break
-                        await asyncio.sleep(interval)
+                        try:
+                            await asyncio.wait_for(wake_event.wait(), timeout=interval)
+                            status = "control_changed"
+                            break
+                        except TimeoutError:
+                            pass
             except TimeoutError:
                 pass
             except BaseException:
                 self.frame = None
                 raise
-            if self.local_status()["control_mode"] != original_mode:
+            if self._sync_control_mode() != "agent" or self.agent_epoch != my_epoch:
                 status = "control_changed"
             details = {
                 "status": status,
