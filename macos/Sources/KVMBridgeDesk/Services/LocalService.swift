@@ -1,3 +1,5 @@
+import Darwin
+@preconcurrency import Dispatch
 import Foundation
 
 @MainActor
@@ -14,6 +16,8 @@ final class LocalService {
     private var endpoint: LocalEndpoint?
     private let session: URLSession
     private let ownerProfile: Result<OwnerProfile, Error>
+    private let prepareTimeout: TimeInterval
+    private let sigkillGrace: TimeInterval
 
     private static func makeSession() -> URLSession {
         let c = URLSessionConfiguration.ephemeral
@@ -30,9 +34,16 @@ final class LocalService {
         return d
     }()
 
-    init(ownerProfile: Result<OwnerProfile, Error> = Result { try OwnerProfile.resolve() }, session: URLSession? = nil) {
+    init(
+        ownerProfile: Result<OwnerProfile, Error> = Result { try OwnerProfile.resolve() },
+        session: URLSession? = nil,
+        prepareTimeout: TimeInterval = 15.0,
+        sigkillGrace: TimeInterval = 1.0
+    ) {
         self.ownerProfile = ownerProfile
         self.session = session ?? Self.makeSession()
+        self.prepareTimeout = max(0.1, prepareTimeout)
+        self.sigkillGrace = max(0.05, sigkillGrace)
     }
 
     private func selectedOwner() throws -> OwnerProfile {
@@ -50,18 +61,82 @@ final class LocalService {
         guard FileManager.default.isExecutableFile(atPath: python.path) else {
             throw DeskError.unavailable("本机控制服务尚未安装，请先运行 python3 install.py --init-mock。")
         }
-        let process = Process()
-        process.executableURL = python
-        process.arguments = owner.gatewayModuleArguments
-        var env = ProcessInfo.processInfo.environment
-        env["PYTHONPATH"] = owner.root.appendingPathComponent("runtime/src").path
-        process.environment = env
-        process.standardOutput = FileHandle.nullDevice
-        process.standardError = FileHandle.nullDevice
-        try process.run()
-        process.waitUntilExit()
-        if process.terminationStatus != 0 {
-            throw DeskError.unavailable("本机控制服务启动失败（退出码 \(process.terminationStatus)）。")
+        let args = owner.gatewayModuleArguments
+        let runtimeSrc = owner.root.appendingPathComponent("runtime/src").path
+        let timeoutSeconds = prepareTimeout
+        let graceSeconds = sigkillGrace
+
+        let outcome = try await Self.launchProcessOffMainActor(
+            executable: python,
+            arguments: args,
+            pythonPath: runtimeSrc,
+            timeoutSeconds: timeoutSeconds,
+            sigkillGraceSeconds: graceSeconds
+        )
+        if outcome.timedOut {
+            throw DeskError.unavailable("本机控制服务启动超时（超过 \(Int(ceil(timeoutSeconds))) 秒），已强制回收残留进程。")
+        }
+        if outcome.terminationStatus != 0 {
+            throw DeskError.unavailable("本机控制服务启动失败（退出码 \(outcome.terminationStatus)）。")
+        }
+    }
+
+    nonisolated private static func launchProcessOffMainActor(
+        executable: URL,
+        arguments: [String],
+        pythonPath: String,
+        timeoutSeconds: TimeInterval,
+        sigkillGraceSeconds: TimeInterval
+    ) async throws -> (terminationStatus: Int32, timedOut: Bool) {
+        try await withCheckedThrowingContinuation { continuation in
+            let process = Process()
+            process.executableURL = executable
+            process.arguments = arguments
+            var env = ProcessInfo.processInfo.environment
+            env["PYTHONPATH"] = pythonPath
+            process.environment = env
+            process.standardOutput = FileHandle.nullDevice
+            process.standardError = FileHandle.nullDevice
+
+            let state = PrepareProcessContinuationState(continuation: continuation)
+            let killTimer = DispatchWorkItem {
+                if process.isRunning {
+                    let pid = process.processIdentifier
+                    if pid > 0 {
+                        _ = kill(pid, SIGKILL)
+                    }
+                }
+            }
+            let timeoutTimer = DispatchWorkItem {
+                guard process.isRunning else { return }
+                state.markTimedOut()
+                process.terminate()
+                DispatchQueue.global(qos: .utility).asyncAfter(
+                    deadline: .now() + sigkillGraceSeconds,
+                    execute: killTimer
+                )
+            }
+
+            process.terminationHandler = { terminated in
+                timeoutTimer.cancel()
+                killTimer.cancel()
+                let exitStatus = terminated.terminationReason == .exit ? terminated.terminationStatus : -1
+                state.resumeSuccess(status: exitStatus)
+            }
+
+            DispatchQueue.global(qos: .userInitiated).async {
+                do {
+                    try process.run()
+                    DispatchQueue.global(qos: .utility).asyncAfter(
+                        deadline: .now() + timeoutSeconds,
+                        execute: timeoutTimer
+                    )
+                } catch {
+                    timeoutTimer.cancel()
+                    killTimer.cancel()
+                    state.resumeFailure(error)
+                }
+            }
         }
     }
 
@@ -119,5 +194,38 @@ final class LocalService {
         let path = command == "connect" || command == "manual" ? "/api/native/\(command)" : "/api/control/\(command)"
         let data = try await request(path, method: "POST", body: [:], timeout: Self.controlTimeout(command: command))
         return try decoder.decode(ConnectionStatus.self, from: data)
+    }
+}
+
+private final class PrepareProcessContinuationState: @unchecked Sendable {
+    private let lock = NSLock()
+    private var continuation: CheckedContinuation<(terminationStatus: Int32, timedOut: Bool), Error>?
+    private var timedOut = false
+
+    init(continuation: CheckedContinuation<(terminationStatus: Int32, timedOut: Bool), Error>) {
+        self.continuation = continuation
+    }
+
+    func markTimedOut() {
+        lock.lock()
+        timedOut = true
+        lock.unlock()
+    }
+
+    func resumeSuccess(status: Int32) {
+        lock.lock()
+        let cont = continuation
+        let wasTimedOut = timedOut
+        continuation = nil
+        lock.unlock()
+        cont?.resume(returning: (status, wasTimedOut))
+    }
+
+    func resumeFailure(_ error: Error) {
+        lock.lock()
+        let cont = continuation
+        continuation = nil
+        lock.unlock()
+        cont?.resume(throwing: error)
     }
 }
