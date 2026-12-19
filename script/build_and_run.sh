@@ -27,7 +27,9 @@ mkdir -p "$APP_BUNDLE/Contents/MacOS" "$APP_BUNDLE/Contents/Resources"
 cp "$BUILD_DIR/KVMBridgeDesk" "$APP_BUNDLE/Contents/MacOS/KVMBridgeDesk"
 cp "$ROOT_DIR/macos/Sources/KVMBridgeDesk/Resources/KVMBridgeLogo.png" "$APP_BUNDLE/Contents/Resources/KVMBridgeLogo.png"
 
-cat > "$APP_BUNDLE/Contents/Info.plist" <<'PLIST'
+BUNDLE_VERSION="$(python3 -c 'import json, sys; print(json.load(open(sys.argv[1], encoding="utf-8"))["identity"]["version"])' "$ROOT_DIR/opl-package.json")"
+
+cat > "$APP_BUNDLE/Contents/Info.plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0"><dict>
@@ -36,7 +38,7 @@ cat > "$APP_BUNDLE/Contents/Info.plist" <<'PLIST'
 <key>CFBundleName</key><string>KVM Bridge</string>
 <key>CFBundleDisplayName</key><string>KVM Bridge</string>
 <key>CFBundlePackageType</key><string>APPL</string>
-<key>CFBundleShortVersionString</key><string>0.1.1</string>
+<key>CFBundleShortVersionString</key><string>${BUNDLE_VERSION}</string>
 <key>CFBundleVersion</key><string>1</string>
 <key>LSMinimumSystemVersion</key><string>14.0</string>
 <key>NSPrincipalClass</key><string>NSApplication</string>
