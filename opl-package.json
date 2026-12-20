@@ -2,7 +2,7 @@
   "schema_version": "opl.package.v2",
   "identity": {
     "id": "kvm-bridge",
-    "version": "0.1.2",
+    "version": "0.1.3",
     "intent": "extension",
     "name": {
       "zh-CN": "KVM Bridge",

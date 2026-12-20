@@ -6,6 +6,9 @@ if [[ $# -gt 0 ]]; then shift; fi
 
 BIND_PROFILE=""
 PACKAGE_DMG=0
+NOTARY_PROFILE="${KVM_BRIDGE_NOTARY_PROFILE:-}"
+SPARKLE_ACCOUNT="${KVM_BRIDGE_SPARKLE_ACCOUNT:-kvm-bridge}"
+GENERATE_APPCAST=0
 while [[ $# -gt 0 ]]; do
   case "$1" in
     --bind-profile)
@@ -16,18 +19,31 @@ while [[ $# -gt 0 ]]; do
       PACKAGE_DMG=1
       shift
       ;;
+    --notarize)
+      NOTARY_PROFILE="${2:-}"
+      PACKAGE_DMG=1
+      shift 2
+      ;;
+    --generate-appcast)
+      GENERATE_APPCAST=1
+      PACKAGE_DMG=1
+      shift
+      ;;
     *)
-      echo "usage: build_and_run.sh [--build-only|run|--verify] [--bind-profile /abs/path/device.json] [--package-dmg]" >&2
+      echo "usage: build_and_run.sh [--build-only|run|--verify] [--bind-profile /abs/path/device.json] [--package-dmg] [--notarize <profile>] [--generate-appcast]" >&2
       exit 2
       ;;
   esac
 done
 
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-DIST_DIR="$ROOT_DIR/dist"
+DIST_DIR="${KVM_BRIDGE_DIST_DIR:-$ROOT_DIR/dist}"
 APP_BUNDLE="$DIST_DIR/KVM Bridge.app"
 DMG_PATH="$DIST_DIR/KVM-Bridge.dmg"
-SIGN_IDENTITY="${OPL_CODESIGN_IDENTITY:--}"
+SIGN_IDENTITY="${OPL_CODESIGN_IDENTITY:-${KVM_BRIDGE_SIGNING_IDENTITY:--}}"
+SPARKLE_PUBLIC_KEY="${KVM_BRIDGE_SPARKLE_PUBLIC_KEY:-96L11PPDbTCE2neCsS4Oq3oZwXB19Emgc1sMu/+W0rY=}"
+REPO_URL="$(python3 -c 'import json, sys; print(json.load(open(sys.argv[1], encoding="utf-8"))["identity"]["repository"].rstrip("/"))' "$ROOT_DIR/opl-package.json")"
+FEED_URL="${REPO_URL}/releases/latest/download/appcast.xml"
 read -r -a BUILD_ARCHS <<< "${KVM_BRIDGE_MACOS_ARCHS:-arm64 x86_64}"
 
 mkdir -p "$DIST_DIR"
@@ -57,6 +73,15 @@ for arch in "${BUILD_ARCHS[@]}"; do
   RUST_DYLIB_INPUTS+=("$rdir/libkvm_frame_core.dylib")
 done
 
+SPARKLE_FRAMEWORK="$(find "$ROOT_DIR/macos/.build/artifacts" -path '*/macos-arm64_x86_64/Sparkle.framework' -print -quit)"
+test -d "$SPARKLE_FRAMEWORK"
+SPARKLE_TOOLS="$(find "$ROOT_DIR/macos/.build/artifacts" -path '*/Sparkle/bin' -type d -print -quit)"
+if [[ -n "$SPARKLE_TOOLS" ]]; then
+  mkdir -p "$ROOT_DIR/.build"
+  ln -sfn "$ROOT_DIR/macos/.build/artifacts" "$ROOT_DIR/.build/artifacts"
+  chmod +x "$SPARKLE_TOOLS/sign_update" "$SPARKLE_TOOLS/generate_appcast" "$SPARKLE_TOOLS/generate_keys" 2>/dev/null || true
+fi
+
 merge_universal() {
   local out="$1"
   shift
@@ -70,10 +95,11 @@ merge_universal() {
 }
 
 rm -rf "$APP_BUNDLE"
-mkdir -p "$APP_BUNDLE/Contents/MacOS" "$APP_BUNDLE/Contents/Helpers" "$APP_BUNDLE/Contents/Resources"
+mkdir -p "$APP_BUNDLE/Contents/MacOS" "$APP_BUNDLE/Contents/Frameworks" "$APP_BUNDLE/Contents/Helpers" "$APP_BUNDLE/Contents/Resources"
 merge_universal "$APP_BUNDLE/Contents/MacOS/KVMBridgeDesk" "${SWIFT_INPUTS[@]}"
 merge_universal "$APP_BUNDLE/Contents/Helpers/kvm-bridge-daemon" "${RUST_DAEMON_INPUTS[@]}"
 merge_universal "$APP_BUNDLE/Contents/Helpers/libkvm_frame_core.dylib" "${RUST_DYLIB_INPUTS[@]}"
+/usr/bin/ditto "$SPARKLE_FRAMEWORK" "$APP_BUNDLE/Contents/Frameworks/Sparkle.framework"
 cp "$ROOT_DIR/macos/Sources/KVMBridgeDesk/Resources/KVMBridgeLogo.png" "$APP_BUNDLE/Contents/Resources/KVMBridgeLogo.png"
 
 ICONSET="$STAGING/AppIcon.iconset"
@@ -85,6 +111,7 @@ done
 /usr/bin/iconutil -c icns "$ICONSET" -o "$APP_BUNDLE/Contents/Resources/AppIcon.icns"
 
 BUNDLE_VERSION="$(python3 -c 'import json, sys; print(json.load(open(sys.argv[1], encoding="utf-8"))["identity"]["version"])' "$ROOT_DIR/opl-package.json")"
+BUNDLE_BUILD="$(awk -F. '{ print $1 * 1000000 + $2 * 10000 + $3 * 100 }' <<< "$BUNDLE_VERSION")"
 
 cat > "$APP_BUNDLE/Contents/Info.plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>
@@ -97,10 +124,13 @@ cat > "$APP_BUNDLE/Contents/Info.plist" <<PLIST
 <key>CFBundleIconFile</key><string>AppIcon</string>
 <key>CFBundlePackageType</key><string>APPL</string>
 <key>CFBundleShortVersionString</key><string>${BUNDLE_VERSION}</string>
-<key>CFBundleVersion</key><string>1</string>
+<key>CFBundleVersion</key><string>${BUNDLE_BUILD}</string>
 <key>LSMinimumSystemVersion</key><string>14.0</string>
 <key>NSPrincipalClass</key><string>NSApplication</string>
 <key>NSHighResolutionCapable</key><true/>
+<key>SUEnableAutomaticChecks</key><true/>
+<key>SUFeedURL</key><string>${FEED_URL}</string>
+<key>SUPublicEDKey</key><string>${SPARKLE_PUBLIC_KEY}</string>
 <key>NSLocalNetworkUsageDescription</key><string>KVM Bridge 需要连接你配置的本地网关或局域网 KVM 设备，以显示远程桌面并供你接管控制。</string>
 <key>NSAppTransportSecurity</key><dict><key>NSAllowsLocalNetworking</key><true/></dict>
 </dict></plist>
@@ -116,21 +146,63 @@ if [[ "$SIGN_IDENTITY" != "-" ]]; then
   TS_ARG="--timestamp"
   RUNTIME_ARGS=(--options runtime)
 fi
+sign_item() {
+  codesign --force "$TS_ARG" ${RUNTIME_ARGS[@]+"${RUNTIME_ARGS[@]}"} --sign "$SIGN_IDENTITY" "$@"
+}
 
-codesign --force "$TS_ARG" ${RUNTIME_ARGS[@]+"${RUNTIME_ARGS[@]}"} --sign "$SIGN_IDENTITY" "$APP_BUNDLE/Contents/Helpers/libkvm_frame_core.dylib"
-codesign --force "$TS_ARG" ${RUNTIME_ARGS[@]+"${RUNTIME_ARGS[@]}"} --sign "$SIGN_IDENTITY" "$APP_BUNDLE/Contents/Helpers/kvm-bridge-daemon"
-codesign --force "$TS_ARG" ${RUNTIME_ARGS[@]+"${RUNTIME_ARGS[@]}"} --sign "$SIGN_IDENTITY" "$APP_BUNDLE"
+FW="$APP_BUNDLE/Contents/Frameworks/Sparkle.framework"
+sign_item "$FW/Versions/B/Autoupdate"
+sign_item "$FW/Versions/B/Updater.app"
+while IFS= read -r -d '' xpc; do sign_item "$xpc"; done < <(find "$FW" -name '*.xpc' -type d -print0)
+sign_item "$FW"
+sign_item "$APP_BUNDLE/Contents/Helpers/libkvm_frame_core.dylib"
+sign_item "$APP_BUNDLE/Contents/Helpers/kvm-bridge-daemon"
+sign_item "$APP_BUNDLE"
 codesign --verify --deep --strict "$APP_BUNDLE"
+
+if [[ -n "$NOTARY_PROFILE" ]]; then
+  APP_ZIP="$STAGING/KVM-Bridge-app.zip"
+  /usr/bin/ditto -c -k --keepParent "$APP_BUNDLE" "$APP_ZIP"
+  xcrun notarytool submit "$APP_ZIP" --keychain-profile "$NOTARY_PROFILE" --wait
+  xcrun stapler staple "$APP_BUNDLE"
+  xcrun stapler validate "$APP_BUNDLE"
+  /usr/sbin/spctl -a -vvv --type execute "$APP_BUNDLE"
+fi
 
 if [[ "$PACKAGE_DMG" -eq 1 ]]; then
   DMG_STAGE="$STAGING/dmg"
   mkdir -p "$DMG_STAGE"
   /usr/bin/ditto "$APP_BUNDLE" "$DMG_STAGE/KVM Bridge.app"
   ln -s /Applications "$DMG_STAGE/Applications"
-  rm -f "$DMG_PATH"
+  rm -f "$DMG_PATH" "$DMG_PATH.sha256"
   hdiutil create -quiet -format ULMO -volname "KVM Bridge" -srcfolder "$DMG_STAGE" "$DMG_PATH"
   codesign --force "$TS_ARG" --sign "$SIGN_IDENTITY" "$DMG_PATH"
   codesign --verify --strict "$DMG_PATH"
+  if [[ -n "$NOTARY_PROFILE" ]]; then
+    xcrun notarytool submit "$DMG_PATH" --keychain-profile "$NOTARY_PROFILE" --wait
+    xcrun stapler staple "$DMG_PATH"
+    xcrun stapler validate "$DMG_PATH"
+    /usr/sbin/spctl -a -vvv --type open --context context:primary-signature "$DMG_PATH"
+  fi
+  (cd "$DIST_DIR" && shasum -a 256 "KVM-Bridge.dmg" > "KVM-Bridge.dmg.sha256")
+fi
+
+if [[ "$GENERATE_APPCAST" -eq 1 && -n "$SPARKLE_TOOLS" ]]; then
+  FEED_DIR="$STAGING/feed"
+  mkdir -p "$FEED_DIR"
+  ln "$DMG_PATH" "$FEED_DIR/KVM-Bridge.dmg"
+  if [[ -f "$DIST_DIR/sparkle-release-notes.md" ]]; then
+    cp "$DIST_DIR/sparkle-release-notes.md" "$FEED_DIR/KVM-Bridge.md"
+  fi
+  RELEASES_URL="${REPO_URL}/releases"
+  "$SPARKLE_TOOLS/generate_appcast" --account "$SPARKLE_ACCOUNT" \
+    --embed-release-notes \
+    --download-url-prefix "$RELEASES_URL/download/v${BUNDLE_VERSION}/" \
+    --full-release-notes-url "$RELEASES_URL/tag/v${BUNDLE_VERSION}" \
+    "$FEED_DIR"
+  "$SPARKLE_TOOLS/sign_update" --account "$SPARKLE_ACCOUNT" "$FEED_DIR/appcast.xml"
+  "$SPARKLE_TOOLS/sign_update" --account "$SPARKLE_ACCOUNT" --verify "$FEED_DIR/appcast.xml"
+  cp "$FEED_DIR/appcast.xml" "$DIST_DIR/appcast.xml"
 fi
 
 case "$MODE" in

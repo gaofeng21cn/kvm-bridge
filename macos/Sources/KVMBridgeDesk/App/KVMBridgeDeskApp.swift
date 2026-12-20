@@ -1,9 +1,41 @@
 import AppKit
+import Combine
+import Sparkle
 import SwiftUI
+
+@MainActor
+final class AppUpdater: ObservableObject {
+    @Published private(set) var canCheckForUpdates = false
+    private let controller: SPUStandardUpdaterController?
+    private var cancellable: AnyCancellable?
+
+    init() {
+        guard Bundle.main.bundleURL.pathExtension == "app" else {
+            self.controller = nil
+            return
+        }
+        let ctrl = SPUStandardUpdaterController(
+            startingUpdater: true,
+            updaterDelegate: nil,
+            userDriverDelegate: nil
+        )
+        self.controller = ctrl
+        self.cancellable = ctrl.updater.publisher(for: \.canCheckForUpdates)
+            .receive(on: RunLoop.main)
+            .sink { [weak self] allowed in
+                self?.canCheckForUpdates = allowed
+            }
+    }
+
+    func checkForUpdates() {
+        controller?.checkForUpdates(nil)
+    }
+}
 
 @main
 struct KVMBridgeDeskApp: App {
     @StateObject private var store = DeskStore()
+    @StateObject private var updater = AppUpdater()
 
     var body: some Scene {
         Window("KVM Bridge", id: "main") {
@@ -13,6 +45,12 @@ struct KVMBridgeDeskApp: App {
         .defaultSize(width: 1120, height: 780)
         .windowToolbarStyle(.unified)
         .commands {
+            CommandGroup(after: .appInfo) {
+                Button("检查更新…") {
+                    updater.checkForUpdates()
+                }
+                .disabled(!updater.canCheckForUpdates)
+            }
             CommandGroup(replacing: .newItem) {}
             CommandMenu("远程控制") {
                 Button("仅观看") { store.select(.watch) }.keyboardShortcut("1", modifiers: [.command, .option])
