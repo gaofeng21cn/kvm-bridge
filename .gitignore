@@ -8,6 +8,10 @@ build/
 .DS_Store
 macos/.build/
 macos/.swiftpm/
+/native/*/target/
+*.dylib
+*.so
+*.dll
 *.service.json
 *.control.json
 *.lock

@@ -22,10 +22,16 @@ jobs:
         with:
           fetch-depth: 0
       - uses: astral-sh/setup-uv@v5
+      - name: Build and test native Rust frame compositor (kvm-frame-core)
+        run: |
+          cargo test --manifest-path native/kvm-frame-core/Cargo.toml
+          cargo build --release --manifest-path native/kvm-frame-core/Cargo.toml
       - name: Verify public release boundary
         run: python3 scripts/public_release_check.py
-      - name: Run unit tests
-        run: uv run pytest -q
+      - name: Run unit tests (native + fallback)
+        run: |
+          uv run pytest -q
+          KVM_BRIDGE_DISABLE_NATIVE=1 uv run pytest -q
 
   test-macos-console:
     name: macOS SwiftUI Console Tests

@@ -4,14 +4,12 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
-import io
 import struct
 from typing import Any
 
-from PIL import Image
-
 from kvm_bridge.backends.base import BackendCapabilities, KVMBackend
 from kvm_bridge.errors import KVMError
+from kvm_bridge.native_frame import FrameCompositor
 
 _KEYSYM_MAP: dict[str, int] = {
     "Enter": 0xFF0D,
@@ -43,9 +41,14 @@ _KEYSYM_MAP: dict[str, int] = {
     **{f"Digit{i}": ord(str(i)) for i in range(10)},
 }
 
+_ENC_RAW = 0
+_ENC_COPYRECT = 1
+_ENC_RRE = 2
+_ENC_DESKTOP_SIZE = -223
+
 
 class VNCRfbBackend(KVMBackend):
-    """Pure-Python RFB 3.8 client supporting virtual machines and injected test transports."""
+    """RFB 3.8 client with stateful incremental Raw/CopyRect/RRE compositing."""
 
     capabilities = BackendCapabilities(
         backend_kind="vnc",
@@ -67,6 +70,9 @@ class VNCRfbBackend(KVMBackend):
         self._button_mask: int = 0
         self._pointer: tuple[int, int] = (0, 0)
         self.held_keys: set[str] = set()
+        self._compositor: FrameCompositor | None = None
+        self._has_initial_frame: bool = False
+        self._jpeg_quality: int = int(cfg.get("jpeg_quality") or 85)
 
     def local_info(self) -> dict[str, Any]:
         return {
@@ -75,6 +81,7 @@ class VNCRfbBackend(KVMBackend):
             "transport": "rfb_3_8",
             "host": self.host,
             "port": self.port,
+            "native_compositor": bool(self._compositor and self._compositor.is_native),
         }
 
     def is_connected(self) -> bool:
@@ -117,12 +124,18 @@ class VNCRfbBackend(KVMBackend):
             if name_len:
                 await self._reader.readexactly(name_len)
             self.size = (int(w), int(h))
+            if self._compositor is not None:
+                self._compositor.close()
+            self._compositor = FrameCompositor(int(w), int(h))
+            self._has_initial_frame = False
 
             # SetPixelFormat: 32bpp, depth 24, little-endian=0, true-color=1, RGB max 255 shifts 16,8,0
             pix_fmt = struct.pack("!BBBBHHHBBBxxx", 32, 24, 0, 1, 255, 255, 255, 16, 8, 0)
             self._writer.write(b"\x00\x00\x00\x00" + pix_fmt)
-            # SetEncodings: Raw (0)
-            self._writer.write(struct.pack("!BxHi", 2, 1, 0))
+            # SetEncodings: CopyRect (1), RRE (2), Raw (0), DesktopSize (-223)
+            self._writer.write(
+                struct.pack("!BxHiiii", 2, 4, _ENC_COPYRECT, _ENC_RRE, _ENC_RAW, _ENC_DESKTOP_SIZE)
+            )
             await self._writer.drain()
             return self.local_info()
         except BaseException as err:
@@ -146,24 +159,47 @@ class VNCRfbBackend(KVMBackend):
         if not self.is_connected() or self._reader is None or self._writer is None:
             raise KVMError("VNC session is closed.")
         w, h = self.size
-        # FramebufferUpdateRequest (non-incremental=0)
-        self._writer.write(struct.pack("!BBHHHH", 3, 0, 0, 0, w, h))
+        if self._compositor is None:
+            self._compositor = FrameCompositor(w, h)
+        else:
+            self._compositor.resize(w, h)
+        self._compositor.reset_dirty()
+
+        incremental = 1 if (self._has_initial_frame and bool(self.cfg.get("incremental", True))) else 0
+        self._writer.write(struct.pack("!BBHHHH", 3, incremental, 0, 0, w, h))
         await self._writer.drain()
         while True:
             msg_type = (await self._reader.readexactly(1))[0]
             if msg_type == 0:  # FramebufferUpdate
                 _, num_rects = struct.unpack("!BH", await self._reader.readexactly(3))
-                canvas = Image.new("RGB", (w, h), (0, 0, 0))
                 for _ in range(num_rects):
                     rx, ry, rw, rh, enc = struct.unpack("!HHHHi", await self._reader.readexactly(12))
-                    if enc != 0:
+                    if enc == _ENC_RAW:
+                        raw_pixels = await self._reader.readexactly(rw * rh * 4)
+                        self._compositor.apply_raw_rgbx(rx, ry, rw, rh, raw_pixels)
+                    elif enc == _ENC_COPYRECT:
+                        src_x, src_y = struct.unpack("!HH", await self._reader.readexactly(4))
+                        self._compositor.apply_copyrect(rx, ry, rw, rh, src_x, src_y)
+                    elif enc == _ENC_RRE:
+                        hdr = await self._reader.readexactly(8)
+                        n_sub = struct.unpack("!I", hdr[:4])[0]
+                        if n_sub > 1_000_000:
+                            raise KVMError("Excessive RRE subrectangle count.")
+                        sub_bytes = await self._reader.readexactly(n_sub * 12) if n_sub else b""
+                        self._compositor.apply_rre_rgbx(rx, ry, rw, rh, hdr + sub_bytes)
+                    elif enc == _ENC_DESKTOP_SIZE:
+                        self.size = (int(rw), int(rh))
+                        self._compositor.resize(int(rw), int(rh))
+                        self._has_initial_frame = False
+                    else:
                         raise KVMError(f"Unexpected VNC encoding {enc}")
-                    raw_pixels = await self._reader.readexactly(rw * rh * 4)
-                    tile = Image.frombytes("RGBX", (rw, rh), raw_pixels).convert("RGB")
-                    canvas.paste(tile, (rx, ry))
-                out = io.BytesIO()
-                canvas.save(out, format="JPEG", quality=85)
-                return {"raw": out.getvalue(), "size": self.size}
+                self._has_initial_frame = True
+                return {
+                    "raw": self._compositor.encode_jpeg(self._jpeg_quality),
+                    "size": self.size,
+                    "dirty_rect": self._compositor.dirty_rect(),
+                    "frame_hash": self._compositor.frame_hash(),
+                }
             elif msg_type == 2:  # Bell
                 continue
             elif msg_type == 3:  # ServerCutText
@@ -254,6 +290,10 @@ class VNCRfbBackend(KVMBackend):
             self._writer.close()
             with contextlib.suppress(Exception):
                 await self._writer.wait_closed()
+        if self._compositor is not None:
+            self._compositor.close()
+            self._compositor = None
+        self._has_initial_frame = False
         self._reader = self._writer = None
         self.held_keys.clear()
         return failures
