@@ -201,7 +201,24 @@ if [[ "$GENERATE_APPCAST" -eq 1 && -n "$SPARKLE_TOOLS" ]]; then
     --full-release-notes-url "$RELEASES_URL/tag/v${BUNDLE_VERSION}" \
     "$FEED_DIR"
   "$SPARKLE_TOOLS/sign_update" --account "$SPARKLE_ACCOUNT" "$FEED_DIR/appcast.xml"
-  "$SPARKLE_TOOLS/sign_update" --account "$SPARKLE_ACCOUNT" --verify "$FEED_DIR/appcast.xml"
+  python3 - "$SPARKLE_PUBLIC_KEY" "$DMG_PATH" "$FEED_DIR/appcast.xml" <<'PY'
+import base64, pathlib, re, subprocess, sys, tempfile
+pub_b64, dmg_p, xml_p = sys.argv[1], pathlib.Path(sys.argv[2]), pathlib.Path(sys.argv[3])
+der = bytes.fromhex("302a300506032b6570032100") + base64.b64decode(pub_b64)
+pem = "-----BEGIN PUBLIC KEY-----\n" + base64.b64encode(der).decode() + "\n-----END PUBLIC KEY-----\n"
+xml_bytes = xml_p.read_bytes()
+dmg_sig = base64.b64decode(re.search(rb'sparkle:edSignature="([^"]+)"', xml_bytes).group(1))
+m_xml = re.search(rb"<!-- sparkle-signatures:\nedSignature: ([^\n]+)\nlength: (\d+)\n-->\s*$", xml_bytes)
+xml_sig, xml_len = base64.b64decode(m_xml.group(1)), int(m_xml.group(2))
+with tempfile.TemporaryDirectory() as td:
+    td_p = pathlib.Path(td)
+    (td_p / "pub.pem").write_text(pem)
+    (td_p / "dmg.sig").write_bytes(dmg_sig)
+    (td_p / "xml.sig").write_bytes(xml_sig)
+    (td_p / "xml.payload").write_bytes(xml_bytes[:xml_len])
+    subprocess.run(["openssl", "pkeyutl", "-verify", "-pubin", "-inkey", str(td_p / "pub.pem"), "-rawin", "-in", str(dmg_p), "-sigfile", str(td_p / "dmg.sig")], check=True, timeout=15)
+    subprocess.run(["openssl", "pkeyutl", "-verify", "-pubin", "-inkey", str(td_p / "pub.pem"), "-rawin", "-in", str(td_p / "xml.payload"), "-sigfile", str(td_p / "xml.sig")], check=True, timeout=15)
+PY
   cp "$FEED_DIR/appcast.xml" "$DIST_DIR/appcast.xml"
 fi
 
