@@ -8,6 +8,39 @@ struct OwnerProfile {
     var descriptorURL: URL { url.deletingPathExtension().appendingPathExtension("service.json") }
     var pythonURL: URL { root.appendingPathComponent("runtime/.venv/bin/python") }
     var gatewayModuleArguments: [String] { ["-m", "kvm_bridge.gateway", "--ensure", "--profile", url.path] }
+    var nativeDaemonArguments: [String] { ["--ensure", "--profile", url.path] }
+
+    func configuredBackendKind() -> String {
+        guard let data = try? Data(contentsOf: url),
+              let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let backend = obj["backend"] as? String else {
+            return "mock"
+        }
+        return backend.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+    }
+
+    func supportsNativeRustDaemon() -> Bool {
+        let kind = configuredBackendKind()
+        return kind != "glkvm" && kind != "glkvm_cloud"
+    }
+
+    func resolveNativeDaemonURL(
+        bundleURL: URL = Bundle.main.bundleURL,
+        environment: [String: String] = ProcessInfo.processInfo.environment,
+        home: URL = FileManager.default.homeDirectoryForCurrentUser
+    ) -> URL? {
+        let fm = FileManager.default
+        if let explicit = environment["KVM_BRIDGE_DAEMON_BIN"], !explicit.isEmpty {
+            let url = URL(fileURLWithPath: explicit)
+            if fm.isExecutableFile(atPath: url.path) { return url }
+        }
+        let candidates = [
+            root.appendingPathComponent("runtime/bin/kvm-bridge-daemon"),
+            bundleURL.appendingPathComponent("Contents/Helpers/kvm-bridge-daemon"),
+            home.appendingPathComponent(".local/bin/kvm-bridge-daemon"),
+        ]
+        return candidates.first { fm.isExecutableFile(atPath: $0.path) }
+    }
 
     static func resolve(
         arguments: [String] = CommandLine.arguments,

@@ -57,19 +57,37 @@ final class LocalService {
         if FileManager.default.fileExists(atPath: owner.descriptorURL.path) {
             if let _ = try? await status() { return }
         }
+        let fm = FileManager.default
+        let bundledDaemon = Bundle.main.bundleURL.appendingPathComponent("Contents/Helpers/kvm-bridge-daemon")
         let python = owner.pythonURL
-        guard FileManager.default.isExecutableFile(atPath: python.path) else {
-            throw DeskError.unavailable("本机控制服务尚未安装，请先运行 python3 install.py --init-mock。")
-        }
-        let args = owner.gatewayModuleArguments
         let runtimeSrc = owner.root.appendingPathComponent("runtime/src").path
+
+        let executable: URL
+        let args: [String]
+        let pythonPath: String?
+        if owner.supportsNativeRustDaemon(), fm.isExecutableFile(atPath: bundledDaemon.path) {
+            executable = bundledDaemon
+            args = owner.nativeDaemonArguments
+            pythonPath = nil
+        } else if fm.isExecutableFile(atPath: python.path) {
+            executable = python
+            args = owner.gatewayModuleArguments
+            pythonPath = runtimeSrc
+        } else if owner.supportsNativeRustDaemon(), let nativeDaemon = owner.resolveNativeDaemonURL() {
+            executable = nativeDaemon
+            args = owner.nativeDaemonArguments
+            pythonPath = nil
+        } else {
+            throw DeskError.unavailable("本机控制服务尚未安装，请使用内置 KVM Bridge.app 或运行 python3 install.py --init-mock。")
+        }
+
         let timeoutSeconds = prepareTimeout
         let graceSeconds = sigkillGrace
 
         let outcome = try await Self.launchProcessOffMainActor(
-            executable: python,
+            executable: executable,
             arguments: args,
-            pythonPath: runtimeSrc,
+            pythonPath: pythonPath,
             timeoutSeconds: timeoutSeconds,
             sigkillGraceSeconds: graceSeconds
         )
@@ -84,7 +102,7 @@ final class LocalService {
     nonisolated private static func launchProcessOffMainActor(
         executable: URL,
         arguments: [String],
-        pythonPath: String,
+        pythonPath: String?,
         timeoutSeconds: TimeInterval,
         sigkillGraceSeconds: TimeInterval
     ) async throws -> (terminationStatus: Int32, timedOut: Bool) {
@@ -93,7 +111,9 @@ final class LocalService {
             process.executableURL = executable
             process.arguments = arguments
             var env = ProcessInfo.processInfo.environment
-            env["PYTHONPATH"] = pythonPath
+            if let pythonPath {
+                env["PYTHONPATH"] = pythonPath
+            }
             process.environment = env
             process.standardOutput = FileHandle.nullDevice
             process.standardError = FileHandle.nullDevice
