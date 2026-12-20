@@ -6,6 +6,7 @@ dist/
 build/
 *.egg-info/
 .DS_Store
+.build/
 macos/.build/
 macos/.swiftpm/
 /native/*/target/
