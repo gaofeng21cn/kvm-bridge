@@ -19,20 +19,37 @@ struct ContentView: View {
                 .background(Color.orange.opacity(0.12))
             }
 
-            ZStack {
-                if let image = store.image {
-                    Color.black
-                    Image(nsImage: image)
-                        .resizable()
-                        .aspectRatio(contentMode: .fit)
-                        .onTapGesture {
-                            if store.mode == .manual { store.inputFocused = true }
-                        }
-                } else {
-                    WelcomeView(store: store)
+            ZStack(alignment: .topTrailing) {
+                ZStack {
+                    if let image = store.image {
+                        Color.black
+                        Image(nsImage: image)
+                            .resizable()
+                            .aspectRatio(contentMode: .fit)
+                            .onTapGesture {
+                                if store.mode == .manual { store.inputFocused = true }
+                            }
+                    } else {
+                        WelcomeView(store: store)
+                    }
+                }
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+
+                if connected {
+                    KVMTelemetryCapsule(store: store)
+                        .padding(12)
                 }
             }
             .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+            .overlay {
+                RoundedRectangle(cornerRadius: 12, style: .continuous)
+                    .strokeBorder(
+                        store.canInput && store.inputFocused
+                            ? Color.accentColor.opacity(0.65)
+                            : Color.primary.opacity(0.10),
+                        lineWidth: store.canInput && store.inputFocused ? 1.5 : 0.8
+                    )
+            }
             .padding(16)
         }
         .frame(minWidth: 820, minHeight: 560)
@@ -95,5 +112,49 @@ struct WelcomeView: View {
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
+    }
+}
+
+private struct KVMTelemetryCapsule: View {
+    @ObservedObject var store: DeskStore
+
+    private var resolutionLabel: String? {
+        let w = Int(store.frameSize.width)
+        let h = Int(store.frameSize.height)
+        guard w > 0 && h > 0 else { return nil }
+        return "\(w)×\(h)"
+    }
+
+    var body: some View {
+        HStack(spacing: 8) {
+            Circle()
+                .fill(store.recordingEnabled ? Color.red : (store.canInput && store.inputFocused ? Color.green : Color.accentColor))
+                .frame(width: 7, height: 7)
+
+            if let device = store.status?.device, !device.isEmpty {
+                Text(device)
+                    .font(.caption.weight(.semibold))
+                    .lineLimit(1)
+            }
+
+            if let res = resolutionLabel {
+                Text(res)
+                    .font(.caption2.monospacedDigit())
+                    .foregroundStyle(.secondary)
+            }
+
+            Text(store.subtitle)
+                .font(.caption2.weight(.medium))
+                .foregroundStyle(store.canInput && store.inputFocused ? Color.primary : Color.secondary)
+        }
+        .padding(.horizontal, 10)
+        .padding(.vertical, 5.5)
+        .background(.ultraThinMaterial, in: Capsule())
+        .overlay {
+            Capsule()
+                .strokeBorder(Color.white.opacity(0.22), lineWidth: 0.75)
+        }
+        .shadow(color: .black.opacity(0.28), radius: 8, x: 0, y: 3)
+        .allowsHitTesting(false)
     }
 }
