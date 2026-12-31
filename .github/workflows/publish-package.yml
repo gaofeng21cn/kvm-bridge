@@ -25,6 +25,10 @@ on:
 permissions:
   contents: read
 
+concurrency:
+  group: kvm-publish-${{ github.ref }}
+  cancel-in-progress: false
+
 jobs:
   request-publication:
     if: github.ref == 'refs/heads/main'

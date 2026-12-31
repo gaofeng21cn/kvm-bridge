@@ -32,3 +32,4 @@ dev = [
 asyncio_mode = "auto"
 pythonpath = ["src"]
 testpaths = ["tests"]
+norecursedirs = [".*", "build", "dist", "native", "macos", ".worktrees"]
