@@ -29,6 +29,7 @@ jobs:
   request-publication:
     if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
+    timeout-minutes: 20
     env:
       GH_TOKEN: ${{ secrets.OPL_PACKAGE_DISPATCH_TOKEN }}
       PUBLICATION_INPUTS: ${{ toJSON(inputs) }}
