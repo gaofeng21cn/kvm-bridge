@@ -216,3 +216,127 @@ async def test_human_control_epoch_fencing_and_immediate_wait_preemption(tmp_pat
     await ctrl.human_control("resume")
     assert ctrl.local_status()["control_mode"] == "agent"
     await ctrl.disconnect()
+
+
+@pytest.mark.asyncio
+async def test_external_control_json_toggle_invalidates_stale_lease(tmp_path: Path) -> None:
+    import json
+    from kvm_bridge.gateway import Gateway
+
+    profile = init_profile(tmp_path / "device.json", backend="mock", vision_policy="ocr_only")
+    ctrl = KVMController(profile)
+    gw = Gateway(ctrl)
+    await ctrl.connect()
+    try:
+        owner = "c" * 32
+        await gw._rpc_method("agent_acquire", {"owner": owner})
+        assert gw._active_agent() == owner
+        base_epoch = ctrl.agent_epoch
+
+        # Legacy external pause -> resume without epoch field, seen via local_status()
+        wake_before = ctrl._control_wake
+        ctrl.control_path.write_text(json.dumps({"mode": "paused"}) + "\n", encoding="utf-8")
+        assert ctrl.local_status()["control_mode"] == "paused"
+        assert ctrl.agent_epoch == base_epoch + 1
+        assert wake_before.is_set()
+
+        # External resume without calling gw._lease() during pause must NOT revive old lease
+        ctrl.control_path.write_text(json.dumps({"mode": "agent"}) + "\n", encoding="utf-8")
+        assert ctrl._sync_control_mode() == "agent"
+        assert ctrl.agent_epoch == base_epoch + 2
+        assert gw._active_agent() is None
+
+        # Rapid pause->resume observed only at final agent state with monotonic disk epoch
+        await gw._rpc_method("agent_acquire", {"owner": owner})
+        assert gw._active_agent() == owner
+        ctrl.control_path.write_text(json.dumps({"mode": "agent", "epoch": ctrl.agent_epoch + 5}) + "\n", encoding="utf-8")
+        assert gw.control_status()["agent_lease_active"] is False
+        assert gw._active_agent() is None
+    finally:
+        await ctrl.disconnect()
+
+
+@pytest.mark.asyncio
+async def test_action_rechecks_control_mode_and_epoch_after_check_and_in_loops(tmp_path: Path) -> None:
+    profile = init_profile(tmp_path / "device.json", backend="mock", vision_policy="ocr_only")
+    ctrl = KVMController(profile)
+    await ctrl.connect()
+
+    sent_events: list[tuple[str, object]] = []
+    orig_hid = ctrl.backend.hid_status
+    orig_move = ctrl.backend.send_mouse_move
+    orig_btn = ctrl.backend.send_mouse_button
+    orig_shortcut = ctrl.backend.send_shortcut
+    pause_on_hid = False
+    pause_on_first_release = False
+    pause_on_drag_step = 0
+    drag_moves = 0
+
+    async def hooked_hid():
+        res = await orig_hid()
+        if pause_on_hid:
+            ctrl._set_control_mode("paused")
+            ctrl.agent_epoch += 1
+        return res
+
+    async def hooked_move(x, y, size):
+        nonlocal drag_moves
+        sent_events.append(("move", (x, y)))
+        await orig_move(x, y, size)
+        if pause_on_drag_step:
+            drag_moves += 1
+            if drag_moves == pause_on_drag_step:
+                ctrl._set_control_mode("paused")
+                ctrl.agent_epoch += 1
+
+    async def hooked_btn(btn, down):
+        sent_events.append(("btn", (btn, down)))
+        await orig_btn(btn, down)
+        if pause_on_first_release and not down:
+            ctrl._set_control_mode("paused")
+            ctrl.agent_epoch += 1
+
+    async def hooked_shortcut(keys):
+        sent_events.append(("shortcut", keys))
+        await orig_shortcut(keys)
+
+    ctrl.backend.hid_status = hooked_hid  # type: ignore[method-assign]
+    ctrl.backend.send_mouse_move = hooked_move  # type: ignore[method-assign]
+    ctrl.backend.send_mouse_button = hooked_btn  # type: ignore[method-assign]
+    ctrl.backend.send_shortcut = hooked_shortcut  # type: ignore[method-assign]
+
+    try:
+        # 1. Pause triggered while awaiting _check_action()/hid_status -> zero HID inputs sent
+        meta, _ = await ctrl.observe(ocr=True, include_image=False)
+        pause_on_hid = True
+        sent_events.clear()
+        with pytest.raises(KVMError):
+            await ctrl.action(meta["frame_id"], "keys", keys="Enter")
+        assert sent_events == []
+
+        # 2. Pause triggered between clicks of double-click -> second click never pressed
+        pause_on_hid = False
+        await ctrl.human_control("resume")
+        meta, _ = await ctrl.observe(ocr=True, include_image=False)
+        pause_on_first_release = True
+        sent_events.clear()
+        with pytest.raises(KVMError):
+            await ctrl.action(meta["frame_id"], "click", x=100, y=100, count=2)
+        btn_presses = [ev for ev in sent_events if ev == ("btn", ("left", True))]
+        assert len(btn_presses) == 1
+        assert ctrl.held_buttons == set()
+
+        # 3. Pause triggered mid-drag -> loop aborts early and held button is released
+        pause_on_first_release = False
+        await ctrl.human_control("resume")
+        meta, _ = await ctrl.observe(ocr=True, include_image=False)
+        pause_on_drag_step = 3
+        drag_moves = 0
+        sent_events.clear()
+        with pytest.raises(KVMError):
+            await ctrl.action(meta["frame_id"], "drag", x=100, y=100, to_x=400, to_y=300)
+        assert drag_moves < 13
+        assert ("btn", ("left", False)) in sent_events
+        assert ctrl.held_buttons == set()
+    finally:
+        await ctrl.disconnect()
