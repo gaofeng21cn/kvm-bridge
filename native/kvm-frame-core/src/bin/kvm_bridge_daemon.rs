@@ -1,7 +1,7 @@
 use kvm_frame_core::KvmFrameBuffer;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
-use std::collections::VecDeque;
+use std::collections::{BTreeSet, VecDeque};
 use std::env;
 use std::fs::{self, File, OpenOptions};
 use std::io::{BufRead, BufReader, Read, Write};
@@ -719,6 +719,8 @@ struct GatewayState {
     manual_owner: Option<String>,
     manual_seen: Instant,
     manual_sequence: u64,
+    held_keys: BTreeSet<String>,
+    held_buttons: BTreeSet<String>,
     cached_frame: Option<CachedFrame>,
     recorder: TeachingRecorder,
 }
@@ -752,6 +754,8 @@ impl GatewayState {
             manual_owner: None,
             manual_seen: Instant::now(),
             manual_sequence: 0,
+            held_keys: BTreeSet::new(),
+            held_buttons: BTreeSet::new(),
             cached_frame: None,
             recorder: TeachingRecorder::new(),
         }
@@ -797,6 +801,46 @@ impl GatewayState {
         let _ = atomic_write_json(&control_path, &json!({ "mode": next }), 0o600);
     }
 
+    fn release_inputs(&mut self) {
+        let keys: Vec<String> = self.held_keys.iter().cloned().collect();
+        let buttons: Vec<String> = self.held_buttons.iter().cloned().collect();
+        match &mut self.backend {
+            BackendImpl::Mock(m) => {
+                m.button_down = false;
+                m.dirty_overlay = true;
+            }
+            BackendImpl::Vnc(v) => {
+                if v.stream.is_some() {
+                    for key in &keys {
+                        let _ = v.send_key(key, false);
+                    }
+                    if v.button_mask != 0 {
+                        v.button_mask = 0;
+                        let _ = v.send_pointer();
+                    }
+                } else {
+                    v.button_mask = 0;
+                }
+            }
+            BackendImpl::PiKvm(p) => {
+                if p.connected {
+                    for key in &keys {
+                        let path = format!("/api/hid/events/send_key?key={key}&state=false");
+                        let _ = p.request("POST", &path);
+                    }
+                    for btn in &buttons {
+                        let path = format!(
+                            "/api/hid/events/send_mouse_button?button={btn}&state=false"
+                        );
+                        let _ = p.request("POST", &path);
+                    }
+                }
+            }
+        }
+        self.held_keys.clear();
+        self.held_buttons.clear();
+    }
+
     fn expire_manual_if_stale(&mut self, max_idle: Duration) {
         if self.control_mode == "manual"
             && self.manual_owner.is_some()
@@ -805,6 +849,7 @@ impl GatewayState {
             self.agent_epoch += 1;
             self.manual_owner = None;
             self.manual_sequence = 0;
+            self.release_inputs();
             self.set_control_mode("paused");
         }
     }
@@ -913,6 +958,7 @@ impl GatewayState {
     }
 
     fn disconnect_backend(&mut self) {
+        self.release_inputs();
         match &mut self.backend {
             BackendImpl::Mock(m) => {
                 m.connected = false;
@@ -929,6 +975,7 @@ impl GatewayState {
         self.agent_epoch += 1;
         self.agent_owner = None;
         self.manual_owner = None;
+        self.release_inputs();
         self.set_control_mode("paused");
         self.connect_backend()?;
         Ok(self.status_payload(false))
@@ -940,16 +987,19 @@ impl GatewayState {
         match cmd {
             "resume" => {
                 self.manual_owner = None;
+                self.release_inputs();
                 self.set_control_mode("agent");
                 Ok(self.status_payload(false))
             }
             "pause" => {
                 self.manual_owner = None;
+                self.release_inputs();
                 self.set_control_mode("paused");
                 Ok(self.status_payload(false))
             }
             "manual" => {
                 let sess = random_hex(16)?;
+                self.release_inputs();
                 self.manual_owner = Some(sess);
                 self.manual_seen = Instant::now();
                 self.manual_sequence = 0;
@@ -1015,10 +1065,7 @@ impl GatewayState {
         if self.manual_owner.as_deref() != Some(owner) {
             return Err("Manual session ended.".to_string());
         }
-        if let BackendImpl::Mock(m) = &mut self.backend {
-            m.button_down = false;
-            m.dirty_overlay = true;
-        }
+        self.release_inputs();
         Ok(json!({ "released": true }))
     }
 
@@ -1053,6 +1100,7 @@ impl GatewayState {
                     .ok_or("Missing key code")?;
                 let down = event.get("down").and_then(|v| v.as_bool()).unwrap_or(false);
                 if down {
+                    self.held_keys.insert(key.to_string());
                     self.recorder.push(RecorderEvent {
                         seq: 0,
                         kind: "key_press".to_string(),
@@ -1078,18 +1126,34 @@ impl GatewayState {
                         let _ = p.request("POST", &path)?;
                     }
                 }
+                if !down {
+                    self.held_keys.remove(key);
+                }
             }
             "move" | "button" | "wheel" => {
                 let x = event.get("x").and_then(|v| v.as_i64()).unwrap_or(0) as i32;
                 let y = event.get("y").and_then(|v| v.as_i64()).unwrap_or(0) as i32;
+                let canonical_btn = match event.get("button").and_then(|v| v.as_str()).unwrap_or("left") {
+                    "middle" => "middle",
+                    "right" => "right",
+                    _ => "left",
+                };
+                let btn_down = event.get("down").and_then(|v| v.as_bool()).unwrap_or(false);
+                if kind == "button" && btn_down {
+                    self.held_buttons.insert(canonical_btn.to_string());
+                }
                 match &mut self.backend {
                     BackendImpl::Mock(m) => {
                         m.pointer_x = x;
                         m.pointer_y = y;
                         if kind == "button" {
-                            let down = event.get("down").and_then(|v| v.as_bool()).unwrap_or(false);
-                            m.button_down = down;
-                            if down && (66..=96).contains(&y) {
+                            if btn_down {
+                                m.button_down = true;
+                            } else {
+                                self.held_buttons.remove(canonical_btn);
+                                m.button_down = !self.held_buttons.is_empty();
+                            }
+                            if btn_down && (66..=96).contains(&y) {
                                 if (28..=124).contains(&x) {
                                     m.active_tab = 0;
                                 } else if (140..=236).contains(&x) {
@@ -1107,22 +1171,20 @@ impl GatewayState {
                         v.pointer_x = x.max(0) as u16;
                         v.pointer_y = y.max(0) as u16;
                         if kind == "button" {
-                            let btn = event
-                                .get("button")
-                                .and_then(|v| v.as_str())
-                                .unwrap_or("left");
-                            let down = event.get("down").and_then(|v| v.as_bool()).unwrap_or(false);
-                            let bit = match btn {
+                            let bit = match canonical_btn {
                                 "middle" => 2u8,
                                 "right" => 4u8,
                                 _ => 1u8,
                             };
-                            if down {
+                            if btn_down {
                                 v.button_mask |= bit;
                             } else {
                                 v.button_mask &= !bit;
                             }
                             v.send_pointer()?;
+                            if !btn_down {
+                                self.held_buttons.remove(canonical_btn);
+                            }
                         } else if kind == "wheel" {
                             let dy = event.get("dy").and_then(|v| v.as_i64()).unwrap_or(0) as i32;
                             let bit = if dy > 0 { 8u8 } else { 16u8 };
@@ -1143,18 +1205,16 @@ impl GatewayState {
                             &format!("/api/hid/events/send_mouse_move?to_x={hx}&to_y={hy}"),
                         )?;
                         if kind == "button" {
-                            let btn = event
-                                .get("button")
-                                .and_then(|v| v.as_str())
-                                .unwrap_or("left");
-                            let down = event.get("down").and_then(|v| v.as_bool()).unwrap_or(false);
                             let _ = p.request(
                                 "POST",
                                 &format!(
-                                    "/api/hid/events/send_mouse_button?button={btn}&state={}",
-                                    if down { "true" } else { "false" }
+                                    "/api/hid/events/send_mouse_button?button={canonical_btn}&state={}",
+                                    if btn_down { "true" } else { "false" }
                                 ),
                             )?;
+                            if !btn_down {
+                                self.held_buttons.remove(canonical_btn);
+                            }
                         } else if kind == "wheel" {
                             let dy = event.get("dy").and_then(|v| v.as_i64()).unwrap_or(0);
                             let _ = p.request(
@@ -1965,6 +2025,98 @@ mod tests {
         // Human pause bumps agent_epoch and immediately revokes agent lease
         st.human_control("pause").unwrap();
         assert!(!st.agent_lease_active());
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn inv_s08_14_expire_manual_releases_held_mock_and_vnc_inputs() {
+        let dir = temp_profile_dir("deadman-release");
+        let profile = dir.join("device.json");
+        fs::write(&profile, r#"{"backend":"mock","device_name":"TestMock"}"#).unwrap();
+        let cfg: DeviceProfile =
+            serde_json::from_str(&fs::read_to_string(&profile).unwrap()).unwrap();
+        let mut st = GatewayState::new(profile.clone(), cfg);
+
+        st.human_connect().unwrap();
+        let manual = st.human_control("manual").unwrap();
+        let sess = manual["manual_session"].as_str().unwrap().to_string();
+
+        st.manual_input(
+            Some(&sess),
+            1,
+            &json!({"kind": "button", "x": 100, "y": 100, "button": "left", "down": true}),
+        )
+        .unwrap();
+        st.manual_input(
+            Some(&sess),
+            2,
+            &json!({"kind": "key", "key": "ShiftLeft", "down": true}),
+        )
+        .unwrap();
+        assert!(matches!(&st.backend, BackendImpl::Mock(m) if m.button_down));
+        assert!(st.held_buttons.contains("left"));
+        assert!(st.held_keys.contains("ShiftLeft"));
+
+        st.expire_manual_if_stale(Duration::ZERO);
+        assert_eq!(st.control_mode, "paused");
+        assert!(matches!(&st.backend, BackendImpl::Mock(m) if !m.button_down));
+        assert!(st.held_buttons.is_empty());
+        assert!(st.held_keys.is_empty());
+
+        // Verify VNC session sends key-up and pointer-up on expire_manual_if_stale
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let client_stream = TcpStream::connect(addr).unwrap();
+        let (mut server_stream, _) = listener.accept().unwrap();
+        let _ = server_stream.set_read_timeout(Some(Duration::from_secs(2)));
+
+        let vnc_cfg: DeviceProfile = serde_json::from_value(json!({
+            "backend": "vnc",
+            "host": "127.0.0.1",
+            "port": addr.port(),
+            "resolution": [800, 600]
+        }))
+        .unwrap();
+        let mut vnc_st = GatewayState::new(profile, vnc_cfg);
+        if let BackendImpl::Vnc(v) = &mut vnc_st.backend {
+            v.stream = Some(client_stream);
+        }
+        let vnc_manual = vnc_st.human_control("manual").unwrap();
+        let vnc_sess = vnc_manual["manual_session"].as_str().unwrap().to_string();
+        vnc_st
+            .manual_input(
+                Some(&vnc_sess),
+                1,
+                &json!({"kind": "button", "x": 40, "y": 50, "button": "left", "down": true}),
+            )
+            .unwrap();
+        vnc_st
+            .manual_input(
+                Some(&vnc_sess),
+                2,
+                &json!({"kind": "key", "key": "KeyA", "down": true}),
+            )
+            .unwrap();
+        assert!(matches!(&vnc_st.backend, BackendImpl::Vnc(v) if v.button_mask == 1));
+
+        // Drain initial press messages (6-byte pointer + 8-byte key = 14 bytes)
+        let mut init_buf = [0u8; 14];
+        server_stream.read_exact(&mut init_buf).unwrap();
+
+        vnc_st.expire_manual_if_stale(Duration::ZERO);
+        assert_eq!(vnc_st.control_mode, "paused");
+        assert!(matches!(&vnc_st.backend, BackendImpl::Vnc(v) if v.button_mask == 0));
+        assert!(vnc_st.held_buttons.is_empty());
+        assert!(vnc_st.held_keys.is_empty());
+
+        // Expect key-up (8 bytes: msg[0]=4, msg[1]=0) and pointer-up (6 bytes: msg[0]=5, msg[1]=0)
+        let mut rel_buf = [0u8; 14];
+        server_stream.read_exact(&mut rel_buf).unwrap();
+        assert_eq!(rel_buf[0], 4);
+        assert_eq!(rel_buf[1], 0);
+        assert_eq!(rel_buf[8], 5);
+        assert_eq!(rel_buf[9], 0);
+
         let _ = fs::remove_dir_all(&dir);
     }
 }

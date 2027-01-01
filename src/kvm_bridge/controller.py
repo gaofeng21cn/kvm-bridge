@@ -81,15 +81,20 @@ class KVMController:
         self.agent_epoch = 0
         self._control_wake = asyncio.Event()
         if self.control_path.exists():
-            self.control_mode = json.loads(self.control_path.read_text(encoding="utf-8"))["mode"]
+            control_data = json.loads(self.control_path.read_text(encoding="utf-8"))
+            self.control_mode = control_data["mode"]
             if self.control_mode not in ("agent", "paused", "handoff", "manual"):
                 raise KVMError("Invalid local control mode.")
+            disk_epoch = control_data.get("epoch")
+            if type(disk_epoch) is int and disk_epoch > self.agent_epoch:
+                self.agent_epoch = disk_epoch
 
         self.manual_owner: str | None = None
         self.manual_size: tuple[int, int] | None = None
         self.manual_seen = 0.0
         self.manual_sequence = 0
         if self.control_mode == "manual":
+            self.agent_epoch += 1
             self._set_control_mode("paused")
 
     def _notify_control_change(self) -> None:
@@ -102,7 +107,11 @@ class KVMController:
             raise KVMError("Invalid local control mode.")
         self.control_path.parent.mkdir(parents=True, exist_ok=True)
         temporary = self.control_path.with_suffix(f".{uuid.uuid4().hex[:8]}.tmp")
-        temporary.write_text(json.dumps({"mode": mode}) + "\n", encoding="utf-8")
+        payload = json.dumps({"mode": mode, "epoch": self.agent_epoch}) + "\n"
+        with temporary.open("w", encoding="utf-8") as stream:
+            stream.write(payload)
+            stream.flush()
+            os.fsync(stream.fileno())
         if os.name != "nt":
             temporary.chmod(0o600)
         temporary.replace(self.control_path)
@@ -111,11 +120,22 @@ class KVMController:
 
     def _sync_control_mode(self) -> str:
         if self.control_path.exists():
-            disk_mode = json.loads(self.control_path.read_text(encoding="utf-8"))["mode"]
+            control_data = json.loads(self.control_path.read_text(encoding="utf-8"))
+            disk_mode = control_data["mode"]
             if disk_mode not in ("agent", "paused", "handoff", "manual"):
                 raise KVMError("Invalid local control mode.")
+            disk_epoch = control_data.get("epoch")
+            valid_disk_epoch = disk_epoch if type(disk_epoch) is int and disk_epoch >= 0 else None
+            changed = False
             if disk_mode != self.control_mode:
                 self.control_mode = disk_mode
+                changed = True
+            if valid_disk_epoch is not None and valid_disk_epoch > self.agent_epoch:
+                self.agent_epoch = valid_disk_epoch
+                changed = True
+            elif changed:
+                self.agent_epoch += 1
+            if changed:
                 self._notify_control_change()
         return self.control_mode
 
@@ -123,9 +143,12 @@ class KVMController:
         if self._sync_control_mode() != "agent":
             raise KVMError("Human paused or took over control. Resume only from the local preview or console.")
 
+    def _require_agent_epoch(self, expected_epoch: int) -> None:
+        if self._sync_control_mode() != "agent" or self.agent_epoch != expected_epoch:
+            raise KVMError("Human paused or took over control. Resume only from the local preview or console.")
+
     def local_status(self) -> dict[str, Any]:
-        if self.control_path.exists():
-            self.control_mode = json.loads(self.control_path.read_text(encoding="utf-8"))["mode"]
+        self._sync_control_mode()
         info = self.backend.local_info()
         return {
             "connected": self.backend.is_connected(),
@@ -168,6 +191,8 @@ class KVMController:
     async def human_control(self, command: str) -> dict[str, Any]:
         if command not in ("pause", "resume", "handoff", "manual"):
             raise KVMError("Unknown human control command.")
+        if self.control_path.exists():
+            self._sync_control_mode()
         self.agent_epoch += 1
         my_epoch = self.agent_epoch
         if command == "resume":
@@ -208,6 +233,8 @@ class KVMController:
             return await self._connect()
 
     async def human_connect(self) -> dict[str, Any]:
+        if self.control_path.exists():
+            self._sync_control_mode()
         self.agent_epoch += 1
         my_epoch = self.agent_epoch
         self._set_control_mode("paused")
@@ -598,7 +625,9 @@ class KVMController:
 
         async with self.mutex:
             self._require_agent()
+            action_epoch = self.agent_epoch
             size, hid = await self._check_action(frame_id, guard_region)
+            self._require_agent_epoch(action_epoch)
             enforce_vision_policy(
                 self.vision_policy,
                 include_image=include_image,
@@ -618,6 +647,7 @@ class KVMController:
             if kind == "text" and hid.get("keyboard", {}).get("leds", {}).get("caps"):
                 raise KVMError("Caps Lock is on. Nothing typed; correct the input state first.")
 
+            self._require_agent_epoch(action_epoch)
             self.frame = None
             try:
                 if kind == "keys":
@@ -627,10 +657,12 @@ class KVMController:
                 else:
                     await self.backend.send_mouse_move(args["x"], args["y"], size)
                     if kind == "scroll":
+                        self._require_agent_epoch(action_epoch)
                         await self.backend.send_mouse_wheel(args["dy"])
                     elif kind == "click":
                         btn = args.get("button", "left")
                         for _ in range(args.get("count", 1)):
+                            self._require_agent_epoch(action_epoch)
                             self.held_buttons.add(btn)
                             await self.backend.send_mouse_button(btn, True)
                             await asyncio.sleep(0.03)
@@ -639,9 +671,11 @@ class KVMController:
                             await asyncio.sleep(0.04)
                     elif kind == "drag":
                         btn = args.get("button", "left")
+                        self._require_agent_epoch(action_epoch)
                         self.held_buttons.add(btn)
                         await self.backend.send_mouse_button(btn, True)
                         for i in range(1, 13):
+                            self._require_agent_epoch(action_epoch)
                             nx = round(args["x"] + (args["to_x"] - args["x"]) * i / 12)
                             ny = round(args["y"] + (args["to_y"] - args["y"]) * i / 12)
                             await self.backend.send_mouse_move(nx, ny, size)
